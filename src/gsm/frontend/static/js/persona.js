@@ -722,6 +722,15 @@ const PersonaDetail = (() => {
                         day: '2-digit'
                     });
                 },
+                // I valori sono stringhe RFC 1123 ("Thu, 16 Apr 2026 ..."): vanno confrontati come date, non come testo
+                comparator: (valueA, valueB) => {
+                    const timeA = valueA ? new Date(valueA).getTime() : NaN;
+                    const timeB = valueB ? new Date(valueB).getTime() : NaN;
+                    if (isNaN(timeA) && isNaN(timeB)) return 0;
+                    if (isNaN(timeA)) return -1;
+                    if (isNaN(timeB)) return 1;
+                    return timeA - timeB;
+                },
                 sort: 'desc'
             }
         ];
@@ -764,6 +773,7 @@ const PersonaDetail = (() => {
 
         console.log('Monitor grid - Colonne:', columnDefs.length);
         console.log('Monitor grid - Righe:', rowData.length);
+        console.log('Raw data', rowData)
 
         // Se la griglia esiste già, aggiorna colonne e dati
         if (monitorGridApi) {
