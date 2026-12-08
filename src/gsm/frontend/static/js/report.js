@@ -1,4 +1,4 @@
-const Report = (() => {
+﻿const Report = (() => {
 
     let records_persone = [];
     let fields_persone = [];
@@ -16,8 +16,99 @@ const Report = (() => {
 
     function init() {
         console.log('Inizializzazione pagina report');
-        fetchData();
+        setupFilters();
+        fetchSummary();
         setupExportButtons();
+    }
+
+    // Filtri del resoconto, passati as-is a report_summary
+    let summaryFilters = {};
+
+    function setSummaryFilters(filters) {
+        summaryFilters = filters || {};
+        fetchSummary();
+    }
+
+    // Legge i controlli del pannello
+    function readFilters() {
+        const da = document.getElementById('filterFromDate').value;
+        const a = document.getElementById('filterToDate').value;
+        const filters = {};
+        if (da || a) filters.periodo = { da, a };
+        return filters;
+    }
+
+    // Legge i controlli del pannello e ricalcola il resoconto
+    function onFiltersChanged() {
+        setSummaryFilters(readFilters());
+    }
+
+    function setupFilters() {
+        const now = new Date();
+        const firstOfMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+        document.getElementById('filterFromDate').value = firstOfMonth;
+        summaryFilters = readFilters();
+        ['filterFromDate', 'filterToDate'].forEach(id =>
+            document.getElementById(id).addEventListener('change', onFiltersChanged));
+        document.getElementById('filterReset').addEventListener('click', () => {
+            document.getElementById('filterFromDate').value = '';
+            document.getElementById('filterToDate').value = '';
+            onFiltersChanged();
+        });
+    }
+
+    function fetchSummary() {
+        fetch('/q', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query: 'report_summary', kwargs: { filters: summaryFilters } })
+        })
+            .then(response => response.json())
+            .then(data => renderSummary(data.items || []))
+            .catch(error => console.error('Errore nel caricamento resoconto:', error));
+    }
+
+    function renderSummary(items) {
+        const container = document.getElementById('summary-items');
+        container.className = 'summary-sections';
+        container.innerHTML = '';
+        const makeRow = (grid, value, label) => {
+            const l = document.createElement('span');
+            l.className = 'fw-bold';
+            l.textContent = String(label).toUpperCase();
+            const v = document.createElement('span');
+            v.className = 'summary-value';
+            v.textContent = value == null ? '-' : Number(value).toLocaleString('it-IT');
+            grid.append(l, v);
+        };
+        // Raggruppa per filtro che splitta la voce (null = nessuno, senza header)
+        const sections = new Map();
+        items.forEach(item => {
+            const k = item.split_by || '';
+            if (!sections.has(k)) sections.set(k, []);
+            sections.get(k).push(item);
+        });
+        sections.forEach((sectionItems, splitBy) => {
+            const section = document.createElement('div');
+            section.className = 'summary-section';
+            if (splitBy) {
+                const h = document.createElement('div');
+                h.className = 'summary-header';
+                h.textContent = splitBy.toUpperCase();
+                section.appendChild(h);
+            }
+            const grid = document.createElement('div');
+            grid.className = 'summary-grid';
+            sectionItems.forEach(item => {
+                if (item.breakdown) {
+                    item.breakdown.forEach(b => makeRow(grid, b.value, b.key));
+                } else {
+                    makeRow(grid, item.value, item.label);
+                }
+            });
+            section.appendChild(grid);
+            container.appendChild(section);
+        });
     }
 
     function fetchData() {
@@ -383,7 +474,7 @@ const Report = (() => {
         }
     }
 
-    return { init };
+    return { init, setSummaryFilters };
 })();
 
 document.addEventListener('DOMContentLoaded', () => {

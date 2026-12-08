@@ -1085,3 +1085,150 @@ def global_search(fields_by_group, terms):
                       ['descrizione_monitor', 'nome_monitor'], 'monitor', active_monitor)
 
     return results
+
+# ---------------------------------------------------------------------------
+# Report summary
+# Estensione: un filtro di persona (es. genere) si aggiunge con @report_filter('nome')
+# e diventa una clausola Mongo. Il periodo è gestito in Python dal contesto (ctx).
+# Una voce si aggiunge con @report_item('chiave', 'Etichetta'); riceve ctx con
+# 'da', 'a' (estremi del periodo) e 'persons' (persone già filtrate).
+# ---------------------------------------------------------------------------
+
+REPORT_FILTERS = dict()
+REPORT_ITEMS = []
+TIME_FILTERS = {'periodo'}  # gestiti da _report_context, non come clausola Mongo
+UPDATE_FIELDS = ('servizi', 'bisogni', 'monitor')
+
+def report_filter(name):
+    """Registra un costruttore di clausola Mongo: func(value) -> dict Mongo."""
+    def deco(func):
+        REPORT_FILTERS[name] = func
+        return func
+    return deco
+
+def report_item(key, label, split_by=None):
+    """Registra una voce del riepilogo: func(ctx) -> dict con almeno 'value'.
+    split_by: nome del report_filter che suddivide la voce (sezione in UI)."""
+    def deco(func):
+        REPORT_ITEMS.append({'key': key, 'label': label, 'split_by': split_by, 'func': func})
+        return func
+    return deco
+
+def _norm_expr(field):
+    """Espressione Mongo: campo come stringa, senza spazi ai bordi, maiuscolo."""
+    return {'$toUpper': {'$trim': {'input': {'$toString': {'$ifNull': [field, '']}}}}}
+
+def _build_report_filter(filters):
+    clauses = []
+    for name, value in (filters or {}).items():
+        if value in (None, '', [], {}):
+            continue
+        if name in TIME_FILTERS:
+            continue
+        if name not in REPORT_FILTERS:
+            raise ValueError(f'Filtro report "{name}" non supportato')
+        clauses.append(REPORT_FILTERS[name](value))
+    return {'$and': clauses} if clauses else {}
+
+@report_filter('genere')
+def _rf_genere(value):
+    values = value if isinstance(value, list) else [value]
+    values = [str(v).strip().upper() for v in values]
+    return {'$expr': {'$in': [_norm_expr('$genere'), values]}}
+
+def _periodo_bounds(periodo):
+    """Converte {'da', 'a'} (YYYY-MM-DD, opzionali) in (inizio, fine esclusa) come datetime naive."""
+    from datetime import datetime, timedelta
+    periodo = periodo or {}
+    da = datetime.strptime(periodo['da'], '%Y-%m-%d') if periodo.get('da') else None
+    a = datetime.strptime(periodo['a'], '%Y-%m-%d') + timedelta(days=1) if periodo.get('a') else None
+    return da, a
+
+def _as_naive_datetime(value):
+    """Normalizza una data salvata (datetime o stringa RFC 1123/ISO) in datetime naive, None se non valida."""
+    from datetime import datetime
+    from email.utils import parsedate_to_datetime
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=None)
+    if isinstance(value, str):
+        try:
+            return parsedate_to_datetime(value).replace(tzinfo=None)
+        except (TypeError, ValueError):
+            try:
+                return datetime.fromisoformat(value).replace(tzinfo=None)
+            except ValueError:
+                return None
+    return None
+
+def _report_context(filters):
+    """Carica una sola volta le persone filtrate (per genere) con le date utili a tutte le voci."""
+    da, a = _periodo_bounds((filters or {}).get('periodo'))
+    mongo_filter = _build_report_filter(filters)
+    persons = []
+    for p in DBI.db['persone'].find(mongo_filter, {'genere': 1, 'data_inserimento': 1, 'servizi': 1, 'bisogni': 1, 'monitor': 1}):
+        updates = [d for d in (_as_naive_datetime(agg.get('data'))
+                               for field in UPDATE_FIELDS
+                               for aggs in (p.get(field) or {}).values()
+                               for agg in aggs)
+                   if d is not None]
+        persons.append({
+            'genere': str(p.get('genere') or '').strip().upper() or 'NON SPECIFICATO',
+            'registrazione': _as_naive_datetime(p.get('data_inserimento')),
+            'aggiornamenti': updates,
+        })
+    return {'da': da, 'a': a, 'periodo': da is not None or a is not None, 'persons': persons}
+
+def _in_periodo(dt, ctx):
+    """True se dt (datetime naive) cade nel periodo; senza periodo basta che la data sia valida."""
+    return dt is not None and (ctx['da'] is None or dt >= ctx['da']) and (ctx['a'] is None or dt < ctx['a'])
+
+def _persone_attive(ctx):
+    """Persone con registrazione o aggiornamento nel periodo (tutte, senza periodo)."""
+    if not ctx['periodo']:
+        return ctx['persons']
+    return [p for p in ctx['persons']
+            if _in_periodo(p['registrazione'], ctx) or any(_in_periodo(d, ctx) for d in p['aggiornamenti'])]
+
+@report_item('accessi_totali', 'Accessi totali')
+def _ri_accessi_totali(ctx):
+    """Totale degli aggiornamenti (servizi, bisogni, monitor) nel periodo."""
+    return {'value': sum(1 for p in ctx['persons'] for d in p['aggiornamenti'] if _in_periodo(d, ctx))}
+
+@report_item('numero_persone', 'Numero persone')
+def _ri_numero_persone(ctx):
+    """Persone uniche con registrazione o aggiornamento nel periodo."""
+    return {'value': len(_persone_attive(ctx))}
+
+@report_item('nuovi_accessi', 'Nuovi accessi')
+def _ri_nuovi_accessi(ctx):
+    """Una volta per persona: conta se la sua prima data (registrazione o primo aggiornamento) cade nel periodo.
+    Senza periodo non ha significato: value è None (in UI mostrato come '-')."""
+    if not ctx['periodo']:
+        return {'value': None}
+    count = 0
+    for p in ctx['persons']:
+        dates = [d for d in [p['registrazione'], *p['aggiornamenti']] if d is not None]
+        if dates and _in_periodo(min(dates), ctx):
+            count += 1
+    return {'value': count}
+
+@report_item('per_genere', 'Per genere', split_by='genere')
+def _ri_per_genere(ctx):
+    """Numero persone suddiviso per genere."""
+    counts = {}
+    for p in _persone_attive(ctx):
+        counts[p['genere']] = counts.get(p['genere'], 0) + 1
+    breakdown = [{'key': k, 'value': v} for k, v in sorted(counts.items(), key=lambda kv: -kv[1])]
+    return {'value': sum(counts.values()), 'breakdown': breakdown}
+
+@q
+def report_summary(filters=dict()):
+    """
+    Riepilogo statistico: esegue tutte le voci registrate con i filtri dati.
+    """
+    ctx = _report_context(filters)
+    items = []
+    for item in REPORT_ITEMS:
+        res = item['func'](ctx)
+        items.append({'key': item['key'], 'label': item['label'], 'split_by': item['split_by'], **res})
+    return {'items': items, 'filters': filters}

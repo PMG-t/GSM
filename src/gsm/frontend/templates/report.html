@@ -17,6 +17,29 @@
     <script src="https://cdn.jsdelivr.net/npm/vega-embed@6"></script>
 
     <title>Report</title>
+    <style>
+        .summary-section + .summary-section {
+            margin-top: 1rem;
+        }
+        .summary-header {
+            font-size: .75rem;
+            letter-spacing: .08em;
+            color: #6c757d;
+            border-bottom: 1px solid #dee2e6;
+            margin-bottom: .4rem;
+            padding-bottom: .15rem;
+        }
+        .summary-grid {
+            display: inline-grid;
+            grid-template-columns: auto auto;
+            column-gap: 1.5rem;
+            row-gap: .35rem;
+        }
+        .summary-value {
+            text-align: right;
+            font-variant-numeric: tabular-nums;
+        }
+    </style>
 </head>
 
 <body>
@@ -36,6 +59,52 @@
                         <li><a class="dropdown-item" href="#" id="exportCsvBtn">📄 CSV</a></li>
                         <li><a class="dropdown-item" href="#" id="exportJsonlBtn">📋 JSON Lines</a></li>
                     </ul>
+                </div>
+            </div>
+
+            <div class="row">
+                <div class="col-12 mb-4">
+                    <div class="card">
+                        <div class="card-header">
+                            <button class="btn btn-link text-decoration-none w-100 text-start" type="button" data-bs-toggle="collapse" data-bs-target="#collapseFiltri" aria-expanded="true" aria-controls="collapseFiltri">
+                                <h5 class="mb-0">Filtri</h5>
+                            </button>
+                        </div>
+                        <div id="collapseFiltri" class="collapse show">
+                            <div class="card-body">
+                                <div class="row g-3 align-items-end">
+                                    <div class="col-auto">
+                                        <label for="filterFromDate" class="form-label mb-1">Da</label>
+                                        <input type="date" class="form-control" id="filterFromDate">
+                                    </div>
+                                    <div class="col-auto">
+                                        <label for="filterToDate" class="form-label mb-1">A</label>
+                                        <input type="date" class="form-control" id="filterToDate">
+                                    </div>
+                                    <div class="col-auto">
+                                        <button type="button" class="btn btn-outline-secondary" id="filterReset">Azzera</button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="row">
+                <div class="col-12 mb-4">
+                    <div class="card">
+                        <div class="card-header">
+                            <button class="btn btn-link text-decoration-none w-100 text-start" type="button" data-bs-toggle="collapse" data-bs-target="#collapseResoconto" aria-expanded="true" aria-controls="collapseResoconto">
+                                <h5 class="mb-0">Resoconto</h5>
+                            </button>
+                        </div>
+                        <div id="collapseResoconto" class="collapse show">
+                            <div class="card-body">
+                                <div id="summary-items"></div>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             </div>
 
