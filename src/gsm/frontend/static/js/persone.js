@@ -232,11 +232,16 @@ const GridPersone = (() => {
         });
     }
 
+    function isApplyFiltersChecked() {
+        return document.getElementById('exportApplyFilters').checked;
+    }
+
     function downloadData() {
         const today = new Date().toISOString().split('T')[0];
         gridApi.exportDataAsCsv({
             fileName: `persone_${today}.csv`,
             columnKeys: fields_persone.filter(f => !['actions'].includes(f)),
+            exportedRows: isApplyFiltersChecked() ? 'filteredAndSorted' : 'all',
             processCellCallback: (params) => {
                 // Gestisci servizi e bisogni come liste di nomi leggibili
                 if (params.column.colId === 'servizi' || params.column.colId === 'bisogni') {
@@ -253,11 +258,14 @@ const GridPersone = (() => {
     function downloadJsonLines() {
         const today = new Date().toISOString().split('T')[0];
         
-        // Ottieni tutti i dati filtrati dalla griglia
+        // Raccogli le righe: solo quelle filtrate/ordinate oppure tutte, in base allo switch
         const rowData = [];
-        gridApi.forEachNodeAfterFilterAndSort(node => {
-            rowData.push(node.data);
-        });
+        const collectRow = node => rowData.push(node.data);
+        if (isApplyFiltersChecked()) {
+            gridApi.forEachNodeAfterFilterAndSort(collectRow);
+        } else {
+            gridApi.forEachNode(collectRow);
+        }
         
         // Converti in JSON Lines (una riga JSON per record)
         const jsonLines = rowData.map(record => JSON.stringify(record)).join('\n');
@@ -393,12 +401,19 @@ const GridPersone = (() => {
         exportCsvBtn.addEventListener('click', (e) => {
             e.preventDefault();
             downloadData();
+            closeExportDropdown();
         });
         
         exportJsonlBtn.addEventListener('click', (e) => {
             e.preventDefault();
             downloadJsonLines();
+            closeExportDropdown();
         });
+    }
+
+    function closeExportDropdown() {
+        const toggle = document.getElementById('exportDropdown');
+        bootstrap.Dropdown.getOrCreateInstance(toggle).hide();
     }
     
     return { init };

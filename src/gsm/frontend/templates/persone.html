@@ -31,10 +31,17 @@
                         + Nuova Persona
                     </a>
                     <div class="dropdown">
-                        <button class="btn btn-success dropdown-toggle" type="button" id="exportDropdown" data-bs-toggle="dropdown" aria-expanded="false" style="white-space: nowrap;">
+                        <button class="btn btn-success dropdown-toggle" type="button" id="exportDropdown" data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false" style="white-space: nowrap;">
                             📥 Esporta
                         </button>
                         <ul class="dropdown-menu" aria-labelledby="exportDropdown">
+                            <li class="px-3 py-2">
+                                <div class="form-check form-switch mb-0">
+                                    <input class="form-check-input" type="checkbox" id="exportApplyFilters" checked>
+                                    <label class="form-check-label" for="exportApplyFilters">Applica filtri</label>
+                                </div>
+                            </li>
+                            <li><hr class="dropdown-divider"></li>
                             <li><a class="dropdown-item" href="#" id="exportCsvBtn">📄 CSV</a></li>
                             <li><a class="dropdown-item" href="#" id="exportJsonlBtn">📋 JSON Lines</a></li>
                         </ul>

@@ -201,18 +201,58 @@ const GridAggiornamenti = (() => {
         exportCsvBtn.addEventListener('click', (e) => {
             e.preventDefault();
             fetchFullData('csv');
+            closeExportDropdown();
         });
 
         exportJsonlBtn.addEventListener('click', (e) => {
             e.preventDefault();
             fetchFullData('jsonl');
+            closeExportDropdown();
         });
+    }
+
+    function closeExportDropdown() {
+        const toggle = document.getElementById('exportDropdown');
+        bootstrap.Dropdown.getOrCreateInstance(toggle).hide();
+    }
+
+    // Chiave che identifica un aggiornamento, uguale tra griglia (item_nome) ed export full (nome_aggiornamento).
+    // Le date sono troncate al secondo perché la griglia le riceve in formato RFC 1123.
+    function aggiornamentoKey(row, nomeItem) {
+        const str = String(row.data);
+        // Le date "full" sono ISO naive in UTC: senza timezone vanno trattate come UTC, non come ora locale
+        const hasTz = /(Z|GMT|[+-]\d{2}:?\d{2})$/.test(str);
+        const seconds = Math.floor(Date.parse(hasTz ? str : str + 'Z') / 1000);
+        return [row.persona_id, row.tipo, nomeItem, seconds].join('|');
+    }
+
+    // Mappa chiave -> posizione nella griglia (dopo filtri e ordinamento)
+    function getFilteredRowOrder() {
+        const order = new Map();
+        let index = 0;
+        gridApi.forEachNodeAfterFilterAndSort(node => {
+            const key = aggiornamentoKey(node.data, node.data.item_nome);
+            if (!order.has(key)) order.set(key, index);
+            index++;
+        });
+        return order;
+    }
+
+    function selectFilteredRows(rows, order) {
+        return rows
+            .filter(row => order.has(aggiornamentoKey(row, row.nome_aggiornamento)))
+            .sort((a, b) =>
+                order.get(aggiornamentoKey(a, a.nome_aggiornamento)) -
+                order.get(aggiornamentoKey(b, b.nome_aggiornamento))
+            );
     }
 
     function fetchFullData(format) {
         const exportQuery = EXPORT_QUERY_MAP[currentQuery] || 'tutti_aggiornamenti_full';
         const today = new Date().toISOString().split('T')[0];
         const prefix = currentQuery === 'primi_accessi' ? 'primi_accessi' : 'aggiornamenti';
+        const applyFilters = document.getElementById('exportApplyFilters').checked;
+        const filteredOrder = applyFilters ? getFilteredRowOrder() : null;
 
         return fetch('/q', {
             method: 'POST',
@@ -221,7 +261,10 @@ const GridAggiornamenti = (() => {
         })
             .then(r => r.json())
             .then(result => {
-                const rows = result.data || [];
+                let rows = result.data || [];
+                if (filteredOrder) {
+                    rows = selectFilteredRows(rows, filteredOrder);
+                }
                 if (format === 'csv') {
                     downloadCsvFromRows(rows, `${prefix}_${today}.csv`);
                 } else {
