@@ -152,6 +152,12 @@ const GridPersone = (() => {
             .catch(error => console.error('Errore nel caricamento bisogni:', error));
     }
 
+    function getNomi(field, value) {
+        if (!value || typeof value !== 'object') return [];
+        const map = field === 'servizi' ? serviziMap : bisogniMap;
+        return Object.keys(value).map(id => map[id] || id);
+    }
+
     function createGrid() {
         // Colonna azioni fissata a sinistra
         const actionColumn = {
@@ -182,27 +188,20 @@ const GridPersone = (() => {
                 
                 if (field === 'servizi' || field === 'bisogni') {
                     colDef.cellRenderer = (params) => {
-                        if (!params.value || typeof params.value !== 'object') return '';
-                        const ids = Object.keys(params.value);
-                        const map = field === 'servizi' ? serviziMap : bisogniMap;
-                        const preview = ids.slice(0, 3).map(id => {
-                            const nome = map[id] || id;
+                        const nomi = getNomi(field, params.value);
+                        const preview = nomi.slice(0, 3).map(nome => {
                             return `<span class="badge bg-primary me-1">${nome}</span>`;
                         }).join('');
-                        const more = ids.length > 3 ? `<span class="badge bg-secondary">+${ids.length - 3}</span>` : '';
+                        const more = nomi.length > 3 ? `<span class="badge bg-secondary">+${nomi.length - 3}</span>` : '';
                         return `<div class="cell-clickable" style="cursor: pointer;">${preview}${more}</div>`;
                     };
                     colDef.onCellClicked = (params) => {
                         if (!params.value || typeof params.value !== 'object') return;
                         showServicesModal(field, params.value, params.data._id);
                     };
-                    // Aggiungi testo per quick filter
-                    colDef.getQuickFilterText = (params) => {
-                        if (!params.value || typeof params.value !== 'object') return '';
-                        const ids = Object.keys(params.value);
-                        const map = field === 'servizi' ? serviziMap : bisogniMap;
-                        return ids.map(id => map[id] || id).join(' ');
-                    };
+                    // Il filtro lavora sui nomi visualizzati, non sull'oggetto {id: ...} grezzo
+                    colDef.filterValueGetter = (params) => getNomi(field, params.data?.[field]).join(' ');
+                    colDef.getQuickFilterText = (params) => getNomi(field, params.value).join(' ');
                 }
                 
                 return colDef;
