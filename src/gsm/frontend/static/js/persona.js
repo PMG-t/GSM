@@ -750,26 +750,40 @@ const PersonaDetail = (() => {
                 cellStyle: { lineHeight: '1.3', padding: '8px' },
                 cellEditor: 'agTextCellEditor',
                 onCellClicked: params => {
-                    // Apri modale per editare la nota
-                    showEditMonitorNoteModal(monitorId, monitorNome, params.data.data, params.value || '');
+                    // Cella piena: modifica la nota del suo timestamp. Cella vuota: nuovo aggiornamento sulla data della riga
+                    const timestamp = params.data[`ts_${monitorId}`];
+                    showEditMonitorNoteModal(monitorId, monitorNome, timestamp || params.data.data, params.value || '', !timestamp);
                 }
             });
         });
 
-        // Aggrega i dati: una riga per ogni data unica
-        const dataMap = {};
+        // Raggruppa per giorno: una riga per giorno. Se una situazione ha più aggiornamenti nello stesso giorno,
+        // il k-esimo (in ordine di orario) va nella k-esima riga di quel giorno, così nessuna nota viene sovrascritta.
+        // Ogni cella conserva il timestamp esatto in `ts_<monitorId>` per modifiche puntuali.
+        const righePerGiorno = {};
         monitorIds.forEach(monitorId => {
-            const aggiornamenti = monitorData[monitorId] || [];
+            const aggiornamenti = (monitorData[monitorId] || [])
+                .map(agg => ({ timestamp: agg.data, time: new Date(agg.data).getTime(), note: agg.note || '' }))
+                .sort((a, b) => a.time - b.time);
+
+            const occorrenzePerGiorno = {};
             aggiornamenti.forEach(agg => {
-                const dataKey = new Date(agg.data).toISOString();
-                if (!dataMap[dataKey]) {
-                    dataMap[dataKey] = { data: agg.data };
+                const giornoKey = new Date(agg.time).toISOString().slice(0, 10);
+                const indice = occorrenzePerGiorno[giornoKey] || 0;
+                occorrenzePerGiorno[giornoKey] = indice + 1;
+
+                if (!righePerGiorno[giornoKey]) righePerGiorno[giornoKey] = [];
+                if (!righePerGiorno[giornoKey][indice]) {
+                    righePerGiorno[giornoKey][indice] = { data: agg.timestamp };
                 }
-                dataMap[dataKey][monitorId] = agg.note || '';
+                righePerGiorno[giornoKey][indice][monitorId] = agg.note;
+                righePerGiorno[giornoKey][indice][`ts_${monitorId}`] = agg.timestamp;
             });
         });
 
-        const rowData = Object.values(dataMap);
+        const rowData = Object.keys(righePerGiorno)
+            .sort()
+            .flatMap(giornoKey => righePerGiorno[giornoKey]);
 
         console.log('Monitor grid - Colonne:', columnDefs.length);
         console.log('Monitor grid - Righe:', rowData.length);
@@ -968,7 +982,52 @@ const PersonaDetail = (() => {
             });
     }
 
-    function showEditMonitorNoteModal(monitorId, monitorNome, data, currentNote) {
+    // Timestamp per un nuovo aggiornamento: se la situazione ha già un aggiornamento a quell'orario, avanza di un secondo
+    function uniqueMonitorTimestamp(monitorId, timestampISO) {
+        const esistenti = new Set((personaData.monitor[monitorId] || []).map(agg => new Date(agg.data).getTime()));
+        let time = new Date(timestampISO).getTime();
+        while (esistenti.has(time)) {
+            time += 1000;
+        }
+        return new Date(time).toISOString();
+    }
+
+    // Inserisce un nuovo aggiornamento senza toccare quelli esistenti (push, non replace)
+    function addMonitorAggiornamento(monitorId, timestampISO, note) {
+        const payload = {
+            persona_id: personaData._id,
+            tipo: 'monitor',
+            item_id: monitorId,
+            note: note,
+            data: uniqueMonitorTimestamp(monitorId, timestampISO)
+        };
+
+        fetch('/add-aggiornamento', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(payload)
+        })
+            .then(response => response.json())
+            .then(data => {
+                if (data.success) {
+                    if (!personaData.monitor[monitorId]) {
+                        personaData.monitor[monitorId] = [];
+                    }
+                    personaData.monitor[monitorId].push({ data: payload.data, note: note });
+                    renderMonitorGrid();
+                } else {
+                    alert('Errore nel salvataggio: ' + (data.error || 'Unknown error'));
+                }
+            })
+            .catch(error => {
+                console.error('Errore nel salvataggio dell\'aggiornamento:', error);
+                alert('Errore nel salvataggio dell\'aggiornamento');
+            });
+    }
+
+    function showEditMonitorNoteModal(monitorId, monitorNome, data, currentNote, isNuovo) {
         const dataFormatted = new Date(data).toLocaleDateString('it-IT', {
             year: 'numeric',
             month: '2-digit',
@@ -1029,16 +1088,18 @@ const PersonaDetail = (() => {
                 return;
             }
             
-            // Converti la nuova data in ISO string
-            const newDateISO = new Date(newDate + 'T00:00:00Z').toISOString();
+            // Mantiene l'orario originale se il giorno non cambia, così modificare solo la nota non sposta l'aggiornamento
             const oldDataISO = typeof data === 'string' ? data : new Date(data).toISOString();
-            
-            console.log('Old date ISO:', oldDataISO);
-            console.log('New date ISO:', newDateISO);
-            console.log('Dates are different:', newDateISO !== oldDataISO);
-            
-            // Usa update atomico invece di remove + add
-            updateMonitorAggiornamento(monitorId, oldDataISO, newDateISO, newNote);
+            const newDateISO = newDate === dataInputValue
+                ? oldDataISO
+                : new Date(`${newDate}T${dataObj.toISOString().slice(11)}`).toISOString();
+
+            if (isNuovo) {
+                addMonitorAggiornamento(monitorId, newDateISO, newNote);
+            } else {
+                // Update per timestamp esatto: l'aggiornamento toccato è solo quello della cella
+                updateMonitorAggiornamento(monitorId, oldDataISO, newDateISO, newNote);
+            }
             modal.hide();
         });
 
