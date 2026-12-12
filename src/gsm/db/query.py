@@ -1106,11 +1106,12 @@ def report_filter(name):
         return func
     return deco
 
-def report_item(key, label, split_by=None):
-    """Registra una voce del riepilogo: func(ctx) -> dict con almeno 'value'.
-    split_by: nome del report_filter che suddivide la voce (sezione in UI)."""
+def report_item(key, label, split_by=None, section=None):
+    """Registra una voce del riepilogo: func(ctx) -> dict con 'value' oppure 'table'.
+    split_by: nome del report_filter che suddivide la voce (sezione in UI).
+    section: titolo della sezione in UI, per voci che non derivano da un report_filter."""
     def deco(func):
-        REPORT_ITEMS.append({'key': key, 'label': label, 'split_by': split_by, 'func': func})
+        REPORT_ITEMS.append({'key': key, 'label': label, 'split_by': split_by, 'section': section, 'func': func})
         return func
     return deco
 
@@ -1132,17 +1133,61 @@ def _build_report_filter(filters):
 
 @report_filter('genere')
 def _rf_genere(value):
+    """value: lista di 'M', 'F', 'ALTRO' (ALTRO = tutto il resto: qualsiasi valore diverso da M e F, anche vuoto)."""
     values = value if isinstance(value, list) else [value]
-    values = [str(v).strip().upper() for v in values]
-    return {'$expr': {'$in': [_norm_expr('$genere'), values]}}
+    values = {str(v).strip().upper() for v in values}
+    unknown = values - {'M', 'F', 'ALTRO'}
+    if unknown:
+        raise ValueError(f'Genere non supportato: {", ".join(sorted(unknown))}')
+    conditions = []
+    codes = [c for c in ('M', 'F') if c in values]
+    if codes:
+        conditions.append({'$in': [_norm_expr('$genere'), codes]})
+    if 'ALTRO' in values:
+        conditions.append({'$not': [{'$in': [_norm_expr('$genere'), ['M', 'F']]}]})
+    return {'$expr': {'$or': conditions}}
 
-def _periodo_bounds(periodo):
-    """Converte {'da', 'a'} (YYYY-MM-DD, opzionali) in (inizio, fine esclusa) come datetime naive."""
-    from datetime import datetime, timedelta
+def _parse_periodo(periodo):
+    """Converte {'da', 'a'} (YYYY-MM-DD, opzionali) in (inizio, ultimo giorno incluso) come datetime naive.
+    Con 'da' valorizzato e 'a' vuoto, la fine è oggi."""
+    from datetime import datetime
     periodo = periodo or {}
     da = datetime.strptime(periodo['da'], '%Y-%m-%d') if periodo.get('da') else None
-    a = datetime.strptime(periodo['a'], '%Y-%m-%d') + timedelta(days=1) if periodo.get('a') else None
+    a = datetime.strptime(periodo['a'], '%Y-%m-%d') if periodo.get('a') else None
+    if da is not None and a is None:
+        a = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
     return da, a
+
+def _periodo_bounds(periodo):
+    """(inizio, fine esclusa) come datetime naive, None se assenti."""
+    from datetime import timedelta
+    da, a = _parse_periodo(periodo)
+    return da, (a + timedelta(days=1) if a is not None else None)
+
+def _shift_months(dt, months):
+    """Sposta una data di N mesi (negativi = indietro), fermandosi all'ultimo giorno del mese se necessario."""
+    import calendar
+    year, month = divmod(dt.year * 12 + dt.month - 1 + months, 12)
+    month += 1
+    return dt.replace(year=year, month=month, day=min(dt.day, calendar.monthrange(year, month)[1]))
+
+def _periodi_confronto(periodo):
+    """Periodi di confronto (inizio, fine esclusa) per 'mese_scorso' e 'anno_precedente'; None senza inizio e fine.
+    'mese_scorso': con 'a' vuoto (periodo corrente) è lo stesso periodo di un mese fa;
+    con 'a' valorizzato è l'intervallo precedente di pari durata (X-delta -> X).
+    'anno_precedente': lo stesso periodo di un anno fa."""
+    from datetime import timedelta
+    periodo = periodo or {}
+    da, a = _parse_periodo(periodo)
+    if da is None or a is None or a < da:
+        return None
+    if periodo.get('a'):
+        giorni = (a - da).days + 1
+        mese = (da - timedelta(days=giorni), da)
+    else:
+        mese = (_shift_months(da, -1), _shift_months(a, -1) + timedelta(days=1))
+    anno = (_shift_months(da, -12), _shift_months(a, -12) + timedelta(days=1))
+    return {'mese_scorso': mese, 'anno_precedente': anno}
 
 def _as_naive_datetime(value):
     """Normalizza una data salvata (datetime o stringa RFC 1123/ISO) in datetime naive, None se non valida."""
@@ -1160,23 +1205,36 @@ def _as_naive_datetime(value):
                 return None
     return None
 
+def _date_aggiornamenti(aggs):
+    """Date valide degli aggiornamenti di un campo (servizi, bisogni o monitor) di una persona."""
+    return [d for d in (_as_naive_datetime(agg.get('data')) for agg in aggs) if d is not None]
+
 def _report_context(filters):
     """Carica una sola volta le persone filtrate (per genere) con le date utili a tutte le voci."""
     da, a = _periodo_bounds((filters or {}).get('periodo'))
     mongo_filter = _build_report_filter(filters)
+    nomi_servizi = {str(s['_id']): s.get('descrizione_servizio') or s.get('nome_servizio') or str(s['_id'])
+                    for s in DBI.db['servizi'].find({}, {'nome_servizio': 1, 'descrizione_servizio': 1})}
+    nomi_bisogni = {str(b['_id']): b.get('descrizione_bisogno') or b.get('nome_bisogno') or str(b['_id'])
+                    for b in DBI.db['bisogni'].find({}, {'nome_bisogno': 1, 'descrizione_bisogno': 1})}
     persons = []
-    for p in DBI.db['persone'].find(mongo_filter, {'genere': 1, 'data_inserimento': 1, 'servizi': 1, 'bisogni': 1, 'monitor': 1}):
-        updates = [d for d in (_as_naive_datetime(agg.get('data'))
-                               for field in UPDATE_FIELDS
-                               for aggs in (p.get(field) or {}).values()
-                               for agg in aggs)
-                   if d is not None]
+    for p in DBI.db['persone'].find(mongo_filter, {'genere': 1, 'luogo_nascita': 1, 'data_inserimento': 1, 'servizi': 1, 'bisogni': 1, 'monitor': 1}):
         persons.append({
-            'genere': str(p.get('genere') or '').strip().upper() or 'NON SPECIFICATO',
+            'genere': _norm_label(p.get('genere')),
+            'luogo_nascita': _norm_label(p.get('luogo_nascita')),
             'registrazione': _as_naive_datetime(p.get('data_inserimento')),
-            'aggiornamenti': updates,
+            'aggiornamenti': [d for field in UPDATE_FIELDS
+                              for aggs in (p.get(field) or {}).values()
+                              for d in _date_aggiornamenti(aggs)],
+            'servizi': {sid: _date_aggiornamenti(aggs) for sid, aggs in (p.get('servizi') or {}).items()},
+            'bisogni': {bid: _date_aggiornamenti(aggs) for bid, aggs in (p.get('bisogni') or {}).items()},
         })
-    return {'da': da, 'a': a, 'periodo': da is not None or a is not None, 'persons': persons}
+    return {'da': da, 'a': a, 'periodo': da is not None or a is not None, 'persons': persons,
+            'nomi_servizi': nomi_servizi, 'nomi_bisogni': nomi_bisogni}
+
+def _norm_label(value):
+    """Testo per raggruppare: senza spazi ai bordi, maiuscolo; vuoto -> NON SPECIFICATO."""
+    return str(value or '').strip().upper() or 'NON SPECIFICATO'
 
 def _in_periodo(dt, ctx):
     """True se dt (datetime naive) cade nel periodo; senza periodo basta che la data sia valida."""
@@ -1199,36 +1257,86 @@ def _ri_numero_persone(ctx):
     """Persone uniche con registrazione o aggiornamento nel periodo."""
     return {'value': len(_persone_attive(ctx))}
 
+def _is_nuovo(p, ctx):
+    """True se la prima data della persona (registrazione o primo aggiornamento) cade nel periodo."""
+    dates = [d for d in [p['registrazione'], *p['aggiornamenti']] if d is not None]
+    return bool(dates) and _in_periodo(min(dates), ctx)
+
 @report_item('nuovi_accessi', 'Nuovi accessi')
 def _ri_nuovi_accessi(ctx):
     """Una volta per persona: conta se la sua prima data (registrazione o primo aggiornamento) cade nel periodo.
     Senza periodo non ha significato: value è None (in UI mostrato come '-')."""
     if not ctx['periodo']:
         return {'value': None}
-    count = 0
-    for p in ctx['persons']:
-        dates = [d for d in [p['registrazione'], *p['aggiornamenti']] if d is not None]
-        if dates and _in_periodo(min(dates), ctx):
-            count += 1
-    return {'value': count}
+    return {'value': sum(1 for p in ctx['persons'] if _is_nuovo(p, ctx))}
+
+def _breakdown_persone(ctx, field):
+    """Numero persone (attive nel periodo) suddiviso per il campo normalizzato indicato."""
+    counts = {}
+    for p in _persone_attive(ctx):
+        counts[p[field]] = counts.get(p[field], 0) + 1
+    breakdown = [{'key': k, 'value': v} for k, v in sorted(counts.items(), key=lambda kv: -kv[1])]
+    return {'value': sum(counts.values()), 'breakdown': breakdown}
 
 @report_item('per_genere', 'Per genere', split_by='genere')
 def _ri_per_genere(ctx):
     """Numero persone suddiviso per genere."""
-    counts = {}
-    for p in _persone_attive(ctx):
-        counts[p['genere']] = counts.get(p['genere'], 0) + 1
-    breakdown = [{'key': k, 'value': v} for k, v in sorted(counts.items(), key=lambda kv: -kv[1])]
-    return {'value': sum(counts.values()), 'breakdown': breakdown}
+    return _breakdown_persone(ctx, 'genere')
+
+@report_item('per_luogo_nascita', 'Per luogo di nascita', split_by='luogo_nascita')
+def _ri_per_luogo_nascita(ctx):
+    """Numero persone suddiviso per luogo di nascita."""
+    return _breakdown_persone(ctx, 'luogo_nascita')
+
+CATALOGO_COLUMNS = [
+    {'key': 'persone', 'label': 'Pers. tot.'},
+    {'key': 'nuovi', 'label': 'Nuovi acc.'},
+    {'key': 'aggiornamenti', 'label': 'Agg.'},
+]
+
+def _tabella_catalogo(ctx, campo, nomi):
+    """Tabella con una riga per voce del catalogo (in ordine alfabetico); campo è 'servizi' o 'bisogni'.
+    Persone totali: con almeno un aggiornamento della voce nel periodo; aggiornamenti: quelli della voce nel periodo;
+    nuovi accessi: persone nuove (prima data nel periodo) con la voce nel periodo. Senza periodo i nuovi sono None."""
+    rows = []
+    for vid, nome in sorted(nomi.items(), key=lambda kv: kv[1]):
+        persone = aggiornamenti = nuovi = 0
+        for p in ctx['persons']:
+            dates = [d for d in p[campo].get(vid, []) if _in_periodo(d, ctx)]
+            if not dates:
+                continue
+            persone += 1
+            aggiornamenti += len(dates)
+            if ctx['periodo'] and _is_nuovo(p, ctx):
+                nuovi += 1
+        rows.append({'key': vid, 'label': nome,
+                     'values': {'persone': persone, 'nuovi': nuovi if ctx['periodo'] else None, 'aggiornamenti': aggiornamenti}})
+    return {'table': {'columns': CATALOGO_COLUMNS, 'rows': rows}}
+
+@report_item('servizi', 'Servizi', section='Servizi')
+def _ri_servizi(ctx):
+    """Tabella per servizio (vedi _tabella_catalogo)."""
+    return _tabella_catalogo(ctx, 'servizi', ctx['nomi_servizi'])
+
+@report_item('bisogni', 'Bisogni', section='Bisogni')
+def _ri_bisogni(ctx):
+    """Tabella per bisogno (vedi _tabella_catalogo)."""
+    return _tabella_catalogo(ctx, 'bisogni', ctx['nomi_bisogni'])
 
 @q
 def report_summary(filters=dict()):
     """
     Riepilogo statistico: esegue tutte le voci registrate con i filtri dati.
+    Con un periodo, ogni voce riporta anche i valori dei periodi di confronto (confronti).
     """
     ctx = _report_context(filters)
+    periodi = _periodi_confronto((filters or {}).get('periodo'))
     items = []
     for item in REPORT_ITEMS:
         res = item['func'](ctx)
-        items.append({'key': item['key'], 'label': item['label'], 'split_by': item['split_by'], **res})
+        confronti = None
+        if periodi:
+            confronti = {nome: item['func']({**ctx, 'da': da, 'a': a, 'periodo': True})
+                         for nome, (da, a) in periodi.items()}
+        items.append({'key': item['key'], 'label': item['label'], 'split_by': item['split_by'], 'section': item['section'], **res, 'confronti': confronti})
     return {'items': items, 'filters': filters}

@@ -35,6 +35,8 @@
         const a = document.getElementById('filterToDate').value;
         const filters = {};
         if (da || a) filters.periodo = { da, a };
+        const genere = [...document.querySelectorAll('input[name="filterGenere"]:checked')].map(c => c.value);
+        if (genere.length) filters.genere = genere;
         return filters;
     }
 
@@ -50,9 +52,13 @@
         summaryFilters = readFilters();
         ['filterFromDate', 'filterToDate'].forEach(id =>
             document.getElementById(id).addEventListener('change', onFiltersChanged));
+        document.querySelectorAll('input[name="filterGenere"]').forEach(c =>
+            c.addEventListener('change', onFiltersChanged));
+        CONFRONTI.forEach(c => document.getElementById(c.id).addEventListener('change', () => renderSummary()));
         document.getElementById('filterReset').addEventListener('click', () => {
             document.getElementById('filterFromDate').value = '';
             document.getElementById('filterToDate').value = '';
+            document.querySelectorAll('input[name="filterGenere"]').forEach(c => { c.checked = false; });
             onFiltersChanged();
         });
     }
@@ -68,42 +74,125 @@
             .catch(error => console.error('Errore nel caricamento resoconto:', error));
     }
 
+    // Ultimo resoconto ricevuto: le checkbox di confronto ridisegnano senza richiamare il server
+    let lastSummaryItems = [];
+
+    const CONFRONTI = [
+        { id: 'confrontoMeseScorso', nome: 'mese_scorso', classe: 'confronto-mese' },
+        { id: 'confrontoAnnoPrecedente', nome: 'anno_precedente', classe: 'confronto-anno' }
+    ];
+
+    // Valore del periodo di confronto per una voce; key indica la riga (dettaglio o tabella), metric la colonna di una tabella
+    function valoreConfronto(item, nome, key, metric) {
+        const conf = item.confronti && item.confronti[nome];
+        if (!conf) return null;
+        if (item.table) {
+            const row = ((conf.table && conf.table.rows) || []).find(r => r.key === key);
+            return row ? row.values[metric] : 0;
+        }
+        if (key === undefined) return conf.value;
+        const found = (conf.breakdown || []).find(b => b.key === key);
+        return found ? found.value : 0;
+    }
+
+    // Righe di un dettaglio: quelle del periodo corrente più quelle presenti solo nei confronti attivi
+    function chiaviDettaglio(item) {
+        const keys = item.breakdown.map(b => b.key);
+        CONFRONTI.forEach(c => {
+            const conf = item.confronti && item.confronti[c.nome];
+            if (!conf || !document.getElementById(c.id).checked) return;
+            (conf.breakdown || []).forEach(b => { if (!keys.includes(b.key)) keys.push(b.key); });
+        });
+        return keys;
+    }
+
     function renderSummary(items) {
+        if (items) lastSummaryItems = items;
         const container = document.getElementById('summary-items');
         container.className = 'summary-sections';
         container.innerHTML = '';
-        const makeRow = (grid, value, label) => {
-            const l = document.createElement('span');
-            l.className = 'fw-bold';
-            l.textContent = String(label).toUpperCase();
+        // Cella del valore con le differenze dei confronti attivi
+        const valueCell = (value, item, key, metric) => {
             const v = document.createElement('span');
             v.className = 'summary-value';
             v.textContent = value == null ? '-' : Number(value).toLocaleString('it-IT');
-            grid.append(l, v);
+            if (value != null) {
+                CONFRONTI.forEach(c => {
+                    const checkbox = document.getElementById(c.id);
+                    const previous = valoreConfronto(item, c.nome, key, metric);
+                    if (!checkbox.checked || previous == null) return;
+                    const diff = value - previous;
+                    const d = document.createElement('span');
+                    d.className = c.classe;
+                    d.textContent = ` (${diff > 0 ? '+' : diff < 0 ? '-' : ''}${Math.abs(diff).toLocaleString('it-IT')})`;
+                    v.appendChild(d);
+                });
+            }
+            return v;
         };
-        // Raggruppa per filtro che splitta la voce (null = nessuno, senza header)
+        const makeRow = (grid, value, label, cellWrap, item, key) => {
+            const l = document.createElement('span');
+            l.className = 'fw-bold';
+            l.textContent = String(label).toUpperCase();
+            const v = valueCell(value, item, key);
+            if (cellWrap) {
+                const cell = document.createElement('div');
+                cell.className = 'summary-cell';
+                cell.append(l, v);
+                grid.appendChild(cell);
+            } else {
+                grid.append(l, v);
+            }
+        };
+        // Raggruppa per titolo di sezione (section, altrimenti il filtro che splitta la voce; vuoto = senza header)
+        const titoloSezione = item => item.section || (item.split_by ? item.split_by.replace(/_/g, ' ') : '');
         const sections = new Map();
-        items.forEach(item => {
-            const k = item.split_by || '';
+        lastSummaryItems.forEach(item => {
+            const k = titoloSezione(item);
             if (!sections.has(k)) sections.set(k, []);
             sections.get(k).push(item);
         });
-        sections.forEach((sectionItems, splitBy) => {
+        sections.forEach((sectionItems, titolo) => {
             const section = document.createElement('div');
             section.className = 'summary-section';
-            if (splitBy) {
+            if (titolo) {
                 const h = document.createElement('div');
                 h.className = 'summary-header';
-                h.textContent = splitBy.toUpperCase();
+                h.textContent = titolo.toUpperCase();
                 section.appendChild(h);
             }
             const grid = document.createElement('div');
-            grid.className = 'summary-grid';
+            // Le tabelle vanno su 6 colonne, le voci con dettaglio (breakdown) su 5; le singole una sotto l'altra
+            const wide = sectionItems.some(item => item.breakdown);
+            const table = sectionItems.some(item => item.table);
+            grid.className = table ? 'summary-grid-6' : wide ? 'summary-grid-5' : 'summary-grid';
             sectionItems.forEach(item => {
-                if (item.breakdown) {
-                    item.breakdown.forEach(b => makeRow(grid, b.value, b.key));
+                if (item.table) {
+                    // Una scheda per voce della tabella: nome in grassetto, poi una riga per colonna con il valore
+                    item.table.rows.forEach(row => {
+                        const block = document.createElement('div');
+                        block.className = 'summary-block';
+                        const title = document.createElement('div');
+                        title.className = 'fw-bold';
+                        title.textContent = String(row.label).toUpperCase();
+                        block.appendChild(title);
+                        item.table.columns.forEach(col => {
+                            const line = document.createElement('div');
+                            line.className = 'summary-cell';
+                            const l = document.createElement('span');
+                            l.textContent = col.label.toUpperCase();
+                            line.append(l, valueCell(row.values[col.key], item, row.key, col.key));
+                            block.appendChild(line);
+                        });
+                        grid.appendChild(block);
+                    });
+                } else if (item.breakdown) {
+                    chiaviDettaglio(item).forEach(key => {
+                        const b = item.breakdown.find(x => x.key === key);
+                        makeRow(grid, b ? b.value : 0, key, true, item, key);
+                    });
                 } else {
-                    makeRow(grid, item.value, item.label);
+                    makeRow(grid, item.value, item.label, false, item);
                 }
             });
             section.appendChild(grid);
