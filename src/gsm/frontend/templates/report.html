@@ -17,6 +17,61 @@
     <script src="https://cdn.jsdelivr.net/npm/vega-embed@6"></script>
 
     <title>Report</title>
+    <style>
+        .summary-section + .summary-section {
+            margin-top: 1rem;
+        }
+        .summary-header {
+            font-size: .75rem;
+            letter-spacing: .08em;
+            color: #6c757d;
+            border-bottom: 1px solid #dee2e6;
+            margin-bottom: .4rem;
+            padding-bottom: .15rem;
+        }
+        .summary-grid {
+            display: inline-grid;
+            grid-template-columns: auto auto;
+            column-gap: 1.5rem;
+            row-gap: .35rem;
+        }
+        .summary-grid-5 {
+            display: grid;
+            grid-template-columns: repeat(5, minmax(0, 1fr));
+            column-gap: 2rem;
+            row-gap: .35rem;
+            width: 100%;
+        }
+        .summary-block {
+            min-width: 0;
+        }
+        .summary-block > .fw-bold {
+            border-bottom: 1px dotted #dee2e6;
+            margin-bottom: .2rem;
+        }
+        .summary-grid-6 {
+            display: grid;
+            grid-template-columns: repeat(6, minmax(0, 1fr));
+            column-gap: 2rem;
+            row-gap: .35rem;
+            width: 100%;
+        }
+        .summary-cell {
+            display: flex;
+            justify-content: space-between;
+            gap: .75rem;
+        }
+        .summary-value {
+            text-align: right;
+            font-variant-numeric: tabular-nums;
+        }
+        .confronto-mese {
+            color: #0d6efd;
+        }
+        .confronto-anno {
+            color: #fd7e14;
+        }
+    </style>
 </head>
 
 <body>
@@ -36,6 +91,77 @@
                         <li><a class="dropdown-item" href="#" id="exportCsvBtn">📄 CSV</a></li>
                         <li><a class="dropdown-item" href="#" id="exportJsonlBtn">📋 JSON Lines</a></li>
                     </ul>
+                </div>
+            </div>
+
+            <div class="row">
+                <div class="col-12 mb-4">
+                    <div class="card">
+                        <div class="card-header">
+                            <button class="btn btn-link text-decoration-none w-100 text-start" type="button" data-bs-toggle="collapse" data-bs-target="#collapseFiltri" aria-expanded="true" aria-controls="collapseFiltri">
+                                <h5 class="mb-0">Filtri</h5>
+                            </button>
+                        </div>
+                        <div id="collapseFiltri" class="collapse show">
+                            <div class="card-body">
+                                <div class="row g-3 align-items-end">
+                                    <div class="col-auto">
+                                        <label for="filterFromDate" class="form-label mb-1">Da</label>
+                                        <input type="date" class="form-control" id="filterFromDate">
+                                    </div>
+                                    <div class="col-auto">
+                                        <label for="filterToDate" class="form-label mb-1">A</label>
+                                        <input type="date" class="form-control" id="filterToDate">
+                                    </div>
+                                    <div class="col-auto">
+                                        <label class="form-label mb-1 d-block">Genere</label>
+                                        <div class="form-check form-check-inline">
+                                            <input class="form-check-input" type="checkbox" name="filterGenere" value="M" id="filterGenereM">
+                                            <label class="form-check-label" for="filterGenereM">M</label>
+                                        </div>
+                                        <div class="form-check form-check-inline">
+                                            <input class="form-check-input" type="checkbox" name="filterGenere" value="F" id="filterGenereF">
+                                            <label class="form-check-label" for="filterGenereF">F</label>
+                                        </div>
+                                        <div class="form-check form-check-inline">
+                                            <input class="form-check-input" type="checkbox" name="filterGenere" value="ALTRO" id="filterGenereAltro">
+                                            <label class="form-check-label" for="filterGenereAltro">Non binario (tutto il resto)</label>
+                                        </div>
+                                    </div>
+                                    <div class="col-auto">
+                                        <button type="button" class="btn btn-outline-secondary" id="filterReset">Azzera</button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="row">
+                <div class="col-12 mb-4">
+                    <div class="card">
+                        <div class="card-header">
+                            <button class="btn btn-link text-decoration-none w-100 text-start" type="button" data-bs-toggle="collapse" data-bs-target="#collapseResoconto" aria-expanded="true" aria-controls="collapseResoconto">
+                                <h5 class="mb-0">Resoconto</h5>
+                            </button>
+                        </div>
+                        <div id="collapseResoconto" class="collapse show">
+                            <div class="card-body">
+                                <div class="d-flex gap-4 mb-3">
+                                    <div class="form-check">
+                                        <input class="form-check-input" type="checkbox" id="confrontoMeseScorso">
+                                        <label class="form-check-label confronto-mese" for="confrontoMeseScorso">Confronto mese scorso</label>
+                                    </div>
+                                    <div class="form-check">
+                                        <input class="form-check-input" type="checkbox" id="confrontoAnnoPrecedente">
+                                        <label class="form-check-label confronto-anno" for="confrontoAnnoPrecedente">Confronto anno precedente</label>
+                                    </div>
+                                </div>
+                                <div id="summary-items"></div>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             </div>
 

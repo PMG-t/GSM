@@ -188,6 +188,16 @@ def bisogni():
 def report():
     return render_template('report.html')
 
+@app.route('/abitare')
+@require_db
+def abitare():
+    return render_template('abitare.html')
+
+@app.route('/esploratore')
+@require_db
+def esploratore():
+    return render_template('esploratore.html')
+
 
 @app.route('/ricerca-globale')
 @require_db

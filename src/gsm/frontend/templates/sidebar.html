@@ -69,6 +69,14 @@
             <a class="nav-link {% if request.endpoint == 'report' %}active{% endif %}" href="{{ url_for('report') }}">Report</a>
         </nav>
 
+        <!-- <nav class="nav flex-column">
+            <a class="nav-link {% if request.endpoint == 'abitare' %}active{% endif %}" href="{{ url_for('abitare') }}">Abitare in emergenza</a>
+        </nav> -->
+
+        <nav class="nav flex-column">
+            <a class="nav-link {% if request.endpoint == 'esploratore' %}active{% endif %}" href="{{ url_for('esploratore') }}">Laboratorio dati</a>
+        </nav>
+
         <nav class="nav flex-column">
             <a class="nav-link {% if request.endpoint == 'import_page' %}active{% endif %}" href="{{ url_for('import_page') }}">Gestione Dati</a>
         </nav>

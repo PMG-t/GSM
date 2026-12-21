@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="it">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <link href="/static/libs/bootstrap/bootstrap-5.3.0.css" rel="stylesheet">
+    <link href="/static/css/page.css" rel="stylesheet">
+
+    <script src="https://cdn.jsdelivr.net/npm/vega@5"></script>
+    <script src="https://cdn.jsdelivr.net/npm/vega-lite@5"></script>
+    <script src="https://cdn.jsdelivr.net/npm/vega-embed@6"></script>
+
+    <title>Abitare in emergenza</title>
+    <style>
+        .kpi-value {
+            font-size: 2.25rem;
+            font-weight: 700;
+            color: #31665a;
+            line-height: 1.1;
+            font-variant-numeric: tabular-nums;
+        }
+        .barra-riga { margin: 10px 0; }
+        .barra-etichetta { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; }
+        .traccia { position: relative; height: 14px; background: #eeeae2; border-radius: 3px; overflow: hidden; }
+        .barra-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: #31665a; }
+        .linea-rif { position: absolute; top: 0; bottom: 0; border-left: 2px dashed #202c29; }
+        .confronto-riga { display: grid; grid-template-columns: minmax(140px, 1fr) 2fr 130px; align-items: center; gap: 12px; margin: 10px 0; font-size: 14px; }
+        .confronto-riga b { text-align: right; font-size: 13px; }
+        .coppia-linea { display: grid; grid-template-columns: 80px 1fr 130px; gap: 8px; align-items: center; font-size: 12px; margin: 4px 0; }
+        .coppia-linea b { text-align: right; font-weight: 600; }
+        .coppia-linea .traccia { height: 12px; }
+        .legenda-punti { display: flex; flex-wrap: wrap; gap: 16px; font-size: 13px; margin: 8px 0; }
+        .punto { display: inline-block; width: 10px; height: 10px; margin-right: 5px; border-radius: 2px; }
+        table.matrice { min-width: 680px; font-size: 13px; }
+        table.matrice th { font-weight: 600; }
+        table.matrice td { padding: 3px; }
+        table.matrice button { width: 100%; border: 0; font-weight: 600; padding: 10px 4px; border-radius: 4px; color: #202c29; }
+        table.matrice button:focus { outline: 3px solid #a5362b; }
+        table.matrice button.selezionata { box-shadow: inset 0 0 0 3px #202c29; }
+        .grafico-trend { width: 100%; }
+        @media (max-width: 600px) {
+            .confronto-riga { grid-template-columns: 110px 1fr 90px; gap: 6px; }
+            .coppia-linea { grid-template-columns: 72px 1fr 100px; }
+        }
+    </style>
+</head>
+
+<body>
+
+    {% include 'sidebar.html' %}
+
+    <div class="content">
+
+        <div class="container-fluid">
+            <h1 class="mb-1">Abitare in emergenza</h1>
+            <p class="text-muted mb-1">La casa non è soltanto un tetto: è una condizione per esercitare diritti, curarsi, lavorare e costruire un futuro.</p>
+            <p class="small text-muted mb-4">Dati letti dal database in sola lettura, solo aggregati. Le celle con meno di 5 persone non vengono mostrate; nomi, cognomi, telefoni e date di nascita non compaiono. Le classificazioni (condizione abitativa, ETHOS, mestieri) sono regole automatiche da validare.</p>
+
+            <p id="avviso" class="small text-danger" aria-live="polite"></p>
+
+            <h2 class="h5 mb-3">01 · Quante persone incontriamo?</h2>
+            <div class="row g-3 mb-4">
+                <div class="col-6 col-xl-3">
+                    <div class="card h-100"><div class="card-body">
+                        <div class="small text-muted">Persone registrate</div>
+                        <div id="kpiPersone" class="kpi-value">–</div>
+                        <div class="small text-muted">Intero archivio</div>
+                    </div></div>
+                </div>
+                <div class="col-6 col-xl-3">
+                    <div class="card h-100"><div class="card-body">
+                        <div class="small text-muted">Voce esatta «STRADA»</div>
+                        <div id="kpiStrada" class="kpi-value">–</div>
+                        <div class="small text-muted">Non include tutte le varianti della condizione abitativa</div>
+                    </div></div>
+                </div>
+                <div class="col-6 col-xl-3">
+                    <div class="card h-100"><div class="card-body">
+                        <div class="small text-muted">Monitoraggio abitativo</div>
+                        <div id="kpiMonitor" class="kpi-value">–</div>
+                        <div class="small text-muted">Persone con una voce di monitoraggio abitativo</div>
+                    </div></div>
+                </div>
+                <div class="col-6 col-xl-3">
+                    <div class="card h-100"><div class="card-body">
+                        <div class="small text-muted">Bisogni abitativi</div>
+                        <div id="kpiBisogno" class="kpi-value">–</div>
+                        <div class="small text-muted">Persone con un bisogno abitativo registrato</div>
+                    </div></div>
+                </div>
+            </div>
+
+            <div class="row g-3 mb-4">
+                <div class="col-12 col-xl-6">
+                    <div class="card h-100"><div class="card-body">
+                        <h3 class="h6">Non esiste una sola forma di precarietà</h3>
+                        <p class="small text-muted">Classificazione ETHOS registrata, con accorpamenti descrittivi. Tutto l’archivio.</p>
+                        <div id="ethos"></div>
+                        <p id="ethosNota" class="small text-muted mt-2 mb-0"></p>
+                    </div></div>
+                </div>
+                <div class="col-12 col-xl-6">
+                    <div class="card h-100"><div class="card-body">
+                        <h3 class="h6">Le persone registrate nel tempo</h3>
+                        <p class="small text-muted">Nuove registrazioni, non numero di persone senza casa nel territorio.</p>
+                        <div class="row g-2 mb-2">
+                            <div class="col-6 col-md-4">
+                                <label for="anno" class="form-label small mb-1">Anno</label>
+                                <select id="anno" class="form-select form-select-sm"><option value="tutti">Tutti gli anni</option></select>
+                            </div>
+                            <div class="col-6 col-md-8">
+                                <label for="serie" class="form-label small mb-1">Indicatore</label>
+                                <select id="serie" class="form-select form-select-sm">
+                                    <option value="registrazione">Nuove registrazioni</option>
+                                    <option value="servizi">Voci datate dei servizi</option>
+                                    <option value="monitor">Voci datate dei monitor</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div id="trend"></div>
+                        <div id="temporale" class="mt-3"></div>
+                        <p class="small text-muted mt-2 mb-0">Le colonne vuote indicano mesi senza voci o con meno di 5 persone. Il mese in corso è mostrato con un colore più chiaro e non entra nei confronti perché incompleto. Le somme annuali escludono i mesi soppressi, quindi sono sottostimate. Cambi nelle modalità di rilevazione possono influire sull’andamento.</p>
+                    </div></div>
+                </div>
+            </div>
+
+            <h2 class="h5 mt-4 mb-1">02 · Che cosa cambia quando manca una casa?</h2>
+            <p class="small text-muted mb-3">Le percentuali sono calcolate all’interno di ciascun gruppo, non sul totale delle persone.</p>
+
+            <div class="card mb-3"><div class="card-body">
+                <div class="row g-2 align-items-end">
+                    <div class="col-12 col-md-6 col-xl-3">
+                        <label for="condizione" class="form-label small mb-1">Condizione abitativa</label>
+                        <select id="condizione" class="form-select form-select-sm">
+                            <option value="all">Tutte</option>
+                            <option value="strada">Strada o sistemazione di fortuna</option>
+                            <option value="accoglienza">Accoglienza temporanea</option>
+                            <option value="ospitalita">Ospitalità informale</option>
+                            <option value="casa">Casa relativamente stabile</option>
+                            <option value="altra">Non classificato</option>
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-3 col-xl-2">
+                        <label for="genere" class="form-label small mb-1">Genere</label>
+                        <select id="genere" class="form-select form-select-sm">
+                            <option value="all">Tutti</option>
+                            <option value="M">M</option>
+                            <option value="F">F</option>
+                            <option value="ALTRO">Non binario / altro</option>
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-3 col-xl-2">
+                        <label for="eta" class="form-label small mb-1">Età</label>
+                        <select id="eta" class="form-select form-select-sm">
+                            <option value="all">Tutte</option>
+                            <option value="under35">Meno di 35</option>
+                            <option value="35_54">35–54</option>
+                            <option value="over55">55 e oltre</option>
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-auto">
+                        <button id="reset" type="button" class="btn btn-outline-secondary btn-sm w-100">Azzera filtri</button>
+                    </div>
+                </div>
+                <p id="campione" class="small text-muted mt-2 mb-1" aria-live="polite"></p>
+                <p class="small text-muted mb-0">La condizione abitativa filtra solo il gruppo osservato nei blocchi sottostanti. Il confronto tra tipi di abitare e la matrice usano sempre tutte le condizioni, con i filtri di genere ed età.</p>
+            </div></div>
+
+            <div class="card mb-3"><div class="card-body">
+                <h3 class="h6">Quali differenze tra tipi di abitare?</h3>
+                <div class="row g-2 mb-2">
+                    <div class="col-12 col-md-6">
+                        <label for="esito" class="form-label small mb-1">Indicatore da confrontare</label>
+                        <select id="esito" class="form-select form-select-sm"></select>
+                    </div>
+                    <div class="col-12 col-md-6">
+                        <label for="misura" class="form-label small mb-1">Misura</label>
+                        <select id="misura" class="form-select form-select-sm">
+                            <option value="pct">Percentuale nel gruppo</option>
+                            <option value="count">Numero di persone</option>
+                            <option value="diff">Scarto dalla media (punti %)</option>
+                            <option value="ratio">Rapporto rispetto alla media</option>
+                        </select>
+                    </div>
+                </div>
+                <p id="benchmark" class="small mb-2"></p>
+                <div id="confronto"></div>
+                <p id="confrontoNota" class="small text-muted mt-2 mb-0">La linea tratteggiata indica il riferimento (media, zero scarto o rapporto 1). Il lavoro esclude le situazioni non compilate; i bisogni misurano la quota con segnalazione registrata, non la prevalenza reale.</p>
+            </div></div>
+
+            <div class="card mb-3"><div class="card-body">
+                <h3 class="h6">Le fragilità si sommano</h3>
+                <p class="small text-muted">Quota di persone della riga che hanno ciascuna voce di colonna. Seleziona una cella per approfondire.</p>
+                <div class="row g-2 mb-2">
+                    <div class="col-12 col-md-6 col-xl-3">
+                        <label for="matriceRighe" class="form-label small mb-1">Righe</label>
+                        <select id="matriceRighe" class="form-select form-select-sm">
+                            <option value="condizione" selected>Condizione abitativa</option>
+                            <option value="bisogni">Bisogni</option>
+                            <option value="servizi">Servizi</option>
+                            <option value="monitor">Monitoraggi</option>
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-6 col-xl-3">
+                        <label for="matriceColonne" class="form-label small mb-1">Colonne</label>
+                        <select id="matriceColonne" class="form-select form-select-sm">
+                            <option value="condizione">Condizione abitativa</option>
+                            <option value="bisogni" selected>Bisogni</option>
+                            <option value="servizi">Servizi</option>
+                            <option value="monitor">Monitoraggi</option>
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-6 col-xl-3">
+                        <label for="matriceModo" class="form-label small mb-1">Visualizzazione</label>
+                        <select id="matriceModo" class="form-select form-select-sm">
+                            <option value="ratio">Rapporto rispetto al riferimento</option>
+                            <option value="pct">Percentuale nel gruppo</option>
+                            <option value="diff">Scarto in punti percentuali</option>
+                            <option value="count">Persone</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="table-responsive"><div id="matrice"></div></div>
+                <p id="matriceNota" class="small mt-2 mb-0" aria-live="polite"></p>
+            </div></div>
+
+            <div class="card mb-3"><div class="card-body">
+                <h3 class="h6">Un riferimento per leggere i gruppi</h3>
+                <p class="small text-muted">Il gruppo osservato è quello selezionato sopra (o, senza condizione, la precarietà abitativa nota). Il riferimento è scelto qui.</p>
+                <div class="row g-2 mb-2">
+                    <div class="col-12 col-md-6 col-xl-3">
+                        <label for="riferimento" class="form-label small mb-1">Riferimento</label>
+                        <select id="riferimento" class="form-select form-select-sm">
+                            <option value="media">Media complessiva del centro</option>
+                            <option value="stabile">Casa relativamente stabile</option>
+                        </select>
+                    </div>
+                </div>
+                <p id="riepilogoGruppo" class="small mb-1"></p>
+                <div class="legenda-punti">
+                    <span><i class="punto" style="background:#a5362b"></i>Gruppo osservato</span>
+                    <span><i class="punto" style="background:#839c90"></i>Riferimento</span>
+                </div>
+                <small class="text-muted">Barre su scala 0–100%; conteggi e denominatori riportati accanto. I gruppi condividono i filtri di età e genere. La media comprende anche il gruppo osservato.</small>
+
+                <div class="row g-4 mt-1">
+                    <div class="col-12 col-lg-6 col-xl-4">
+                        <h4 class="h6">Avere un lavoro basta per avere una casa?</h4>
+                        <div id="lavoro"></div>
+                        <small class="text-muted">Situazione lavorativa non compilata inclusa nei gruppi, esclusa dal confronto sotto.</small>
+                    </div>
+                    <div class="col-12 col-lg-6 col-xl-4">
+                        <h4 class="h6">Casa e lavoro: quanto cambia la possibilità di lavorare?</h4>
+                        <div id="lavoroInverso"></div>
+                        <small class="text-muted">Quota con lavoro attuale o solo precedente, sulle persone con situazione lavorativa compilata.</small>
+                    </div>
+                    <div class="col-12 col-lg-6 col-xl-4">
+                        <h4 class="h6">Casa e accesso ai diritti</h4>
+                        <div id="diritti"></div>
+                        <small class="text-muted">Bisogni registrati, non necessariamente assenza effettiva di residenza o documenti.</small>
+                    </div>
+                    <div class="col-12 col-lg-6 col-xl-4" style="display: none">
+                        <h4 class="h6">Casa e salute</h4>
+                        <div id="salute"></div>
+                        <small class="text-muted">Bisogni sanitari e psicosociali: non diagnosi né prova di mancato accesso alle cure.</small>
+                    </div>
+                    <div class="col-12 col-lg-6 col-xl-4" style="display: none">
+                        <h4 class="h6">Quante difficoltà insieme?</h4>
+                        <div id="carico"></div>
+                        <small class="text-muted">Numero di ambiti di bisogno registrati nella stessa persona.</small>
+                    </div>
+                    <div class="col-12 col-lg-6 col-xl-4" style="display: none">
+                        <h4 class="h6">Quali altri bisogni emergono?</h4>
+                        <div id="bisogni"></div>
+                        <small class="text-muted">Risposte multiple; non sono diagnosi cliniche.</small>
+                    </div>
+                </div>
+
+                <h4 class="h6 mt-4 mb-2">Le combinazioni più frequenti</h4>
+                <div class="d-flex flex-wrap align-items-end gap-2 mb-1">
+                    <div>
+                        <label for="combinazioniPrima" class="form-label small mb-1">Prima dimensione</label>
+                        <select id="combinazioniPrima" class="form-select form-select-sm">
+                            <option value="bisogni" selected>Bisogni</option>
+                            <option value="servizi">Servizi</option>
+                            <option value="monitor">Monitoraggi</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="combinazioniSeconda" class="form-label small mb-1">Seconda dimensione</label>
+                        <select id="combinazioniSeconda" class="form-select form-select-sm">
+                            <option value="bisogni" selected>Bisogni</option>
+                            <option value="servizi">Servizi</option>
+                            <option value="monitor">Monitoraggi</option>
+                        </select>
+                    </div>
+                </div>
+                <p class="small text-muted">Persone con entrambe le voci registrate; le combinazioni possono sovrapporsi. Sono mostrate le sei più frequenti nel gruppo osservato.</p>
+                <div class="row g-4">
+                    <div class="col-12 col-xl-8" id="coppie"></div>
+                </div>
+            </div></div>
+
+            <div class="card mb-3" style="display: none"><div class="card-body">
+                <h3 class="h6">La continuità del sostegno</h3>
+                <div class="row g-4">
+                    <div class="col-12 col-lg-6">
+                        <h4 class="h6">Interazioni datate ripetute</h4>
+                        <div id="ripetute"></div>
+                        <small class="text-muted">Voci datate di servizi e monitoraggio. Conteggio per persona, non per accesso.</small>
+                    </div>
+                    <div class="col-12 col-lg-6">
+                        <h4 class="h6">Passaggi verso una casa stabile</h4>
+                        <p class="small mb-1">Non calcolabile dai dati attuali.</p>
+                        <p class="small text-muted">Servono condizioni abitative storicizzate a date diverse. Le note di monitoraggio sono testuali e non sono eventi strutturati; la durata della precarietà non si ricostruisce dalla sola data di inserimento.</p>
+                    </div>
+                </div>
+            </div></div>
+
+            <h2 class="h5 mt-4 mb-1">03 · Le risposte del centro, ogni giorno</h2>
+            <div class="row g-3 mb-4">
+                <div class="col-12 col-xl-6">
+                    <div class="card h-100"><div class="card-body">
+                        <h3 class="h6">Servizi associati alle persone</h3>
+                        <p class="small text-muted">Persone distinte per servizio, non numero di accessi. Una persona può comparire più volte. Tutto l’archivio.</p>
+                        <div id="archivioServizi"></div>
+                    </div></div>
+                </div>
+                <div class="col-12 col-xl-6">
+                    <div class="card h-100"><div class="card-body">
+                        <h3 class="h6">Quali servizi per il gruppo osservato?</h3>
+                        <p class="small text-muted">Stesso gruppo e riferimento della sezione 02.</p>
+                        <div id="incrociServizi"></div>
+                        <small class="text-muted">La presenza di un servizio nella scheda non dimostra che il bisogno sia risolto.</small>
+                    </div></div>
+                </div>
+            </div>
+
+        </div>
+    </div>
+
+    <script src="/static/js/abitare.js"></script>
+</body>
+
+</html>
