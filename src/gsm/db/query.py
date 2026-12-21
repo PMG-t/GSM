@@ -1,4 +1,8 @@
 import json
+from collections import Counter
+from datetime import datetime, timedelta
+from itertools import combinations
+
 import pandas as pd
 
 from . import DBI
@@ -1340,3 +1344,897 @@ def report_summary(filters=dict()):
                          for nome, (da, a) in periodi.items()}
         items.append({'key': item['key'], 'label': item['label'], 'split_by': item['split_by'], 'section': item['section'], **res, 'confronti': confronti})
     return {'items': items, 'filters': filters}
+
+# ---------------------------------------------------------------------------
+# Dashboard "Abitare in emergenza"
+# Solo aggregati: nessun dato individuale. Un conteggio tra 0 e SOGLIA_CELLA viene
+# inviato come None (in UI "< 5"). Il filtro di gruppo (condizione, genere, età)
+# vale solo per la sezione 02, come nel mockup docs/__legacy-mockup__/abitare.html.
+# ---------------------------------------------------------------------------
+
+SOGLIA_CELLA = 5
+CATEGORIA_BISOGNO_ABITATIVO = 'Abitativi'
+MONITOR_ABITATIVO = 'cond_abitativa'
+VOCE_STRADA = 'STRADA'
+ALTRI_LAVORI = 'Altri lavori'
+
+# Condizione abitativa: valori normalizzati (maiuscolo, spazi singoli) -> classe. Il resto è 'altra'.
+CONDIZIONE_CLASSI = [
+    ('strada', 'Strada o sistemazione di fortuna',
+     ['STRADA', 'IN STRADA', 'STAZIONE', 'CAPANNA', 'PARCO', 'MACCHINA', 'CAMPER', 'CASA ABBANDONATA',
+      'AREA FORLANI', 'AREA FORLANI/CASA GALLO']),
+    ('accoglienza', 'Accoglienza temporanea',
+     ['ALBERGO', 'ALBERGO SOCIALE', 'HOTEL', 'DORMITORIO', 'RESIDENCE', 'PROGETTO', 'PROGETTO IL SORRISO']),
+    ('ospitalita', 'Ospitalità informale',
+     ['DA AMICI', 'DA AMICO', 'OSPITE DA AMICI', 'OSPITE DA AMICO', 'PARENTI', 'FAMIGLIA', 'CON AMICI', 'CASA DI ALTRI']),
+    ('casa', 'Casa relativamente stabile',
+     ['AFFITTO', 'AFFITTO IN NERO', 'CASA', 'CASA POPOLARE', 'CASA CONDIVISA']),
+]
+CONDIZIONE_ALTRA = ('altra', 'Non classificato')
+_CONDIZIONE_PER_VALORE = {valore: classe for classe, _, valori in CONDIZIONE_CLASSI for valore in valori}
+
+# ETHOS: valori (minuscoli, spazi singoli) -> gruppo. Vuoto -> non_compilato; valore non mappato -> altre.
+ETHOS_GRUPPI = [
+    ('strada', 'Strada o sistemazioni di fortuna', ['strada o sistemazione di fortuna']),
+    ('accoglienza', 'Alloggi temporanei e accoglienza', [
+        'alloggi temporanei', 'dormitori o strutture di accoglienza notturna',
+        'alloggi temporanei / centri di accoglienza', 'centri di accoglienza per persone senza dimora',
+        'alloggi o sistemazioni transitorie con accompagnamento sociale (per persone precedentemente senza dimora)',
+        'alloggi temporanei con servizio di assistenza', 'dormitori o centri di accoglienza per donne',
+        'alloggi per lavoratori immigrati']),
+    ('coabitazione', 'Coabitazione temporanea', ['coabitazione temporanea con famiglia o amici']),
+    ('altre', 'Altre categorie ETHOS / fuori ETHOS', [
+        "mancanza di un contratto d'affitto", 'fuori ethos', "rischio di perdita dell'alloggio",
+        'occupazione illegale', 'edifici non rispondenti', 'sotto sfratto']),
+]
+ETHOS_ETICHETTE = [(key, label) for key, label, _ in ETHOS_GRUPPI] + [('non_compilato', 'Non compilato')]
+_ETHOS_PER_VALORE = {valore: key for key, _, valori in ETHOS_GRUPPI for valore in valori}
+
+# Famiglie di mestiere: parole chiave contenute nel mestiere (senza prefisso PRIMA). Primo match vince.
+FAMIGLIE_LAVORO = [
+    ('Cura e assistenza', ['BADANT', 'COLF', 'ASSISTEN', 'BABYSITTER']),
+    ('Edilizia e manutenzione', ['MURATOR', 'IMBIANCHIN', 'EDIL', 'MANOVAL', 'ELETTRIC', 'IDRAUL', 'FALEGNAM',
+                                 'PITTOR', 'CARPENT', 'MANUTENZ']),
+    ('Ristorazione e turismo', ['CAMERIER', 'CUOC', 'RISTORAZ', 'PIZZAIOL', 'BARISTA', 'PORTIER', 'LAVAPIAT',
+                                'ALBERGH', 'HOTEL']),
+    ('Logistica e magazzino', ['MAGAZZIN', 'FACCHIN', 'LOGISTIC', 'AUTISTA', 'CORRIER']),
+    ('Pulizie', ['PULIZI', 'PULITOR', 'LAVAN']),
+    ('Agricoltura', ['AGRICOL', 'BRACCIANT', 'CAMPAGN']),
+]
+
+ETA_CLASSI = [('under35', 'Meno di 35'), ('35_54', '35–54'), ('over55', '55 e oltre')]
+FILTRI_DASHBOARD = {
+    'condizione': {classe for classe, _, _ in CONDIZIONE_CLASSI} | {CONDIZIONE_ALTRA[0]},
+    'genere': {'M', 'F', 'ALTRO'},
+    'eta': {classe for classe, _ in ETA_CLASSI},
+}
+
+PROIEZIONE_DASHBOARD = {'genere': 1, 'condizione_abitativa': 1, 'categoria_ethos': 1, 'tipo_di_lavoro': 1,
+                        'eta': 1, 'data_nascita': 1, 'data_inserimento': 1, 'servizi': 1, 'bisogni': 1, 'monitor': 1}
+
+def _testo_normalizzato(value):
+    """Testo con spazi singoli ai bordi e interni, maiuscolo; None/vuoto -> stringa vuota."""
+    return ' '.join(str(value or '').split()).upper()
+
+def _classe_condizione(value):
+    return _CONDIZIONE_PER_VALORE.get(_testo_normalizzato(value), CONDIZIONE_ALTRA[0])
+
+def _classe_ethos(value):
+    testo = ' '.join(str(value or '').split()).lower()
+    if not testo:
+        return 'non_compilato'
+    return _ETHOS_PER_VALORE.get(testo, 'altre')
+
+def _classe_genere(value):
+    genere = _testo_normalizzato(value)
+    return genere if genere in ('M', 'F') else 'ALTRO'
+
+def _eta_anni(persona, oggi):
+    """Età in anni: campo eta se numerico, altrimenti calcolata da data_nascita; None se assente."""
+    try:
+        anni = float(persona.get('eta'))
+        if anni == anni:  # esclude NaN
+            return anni
+    except (TypeError, ValueError):
+        pass
+    nascita = _as_naive_datetime(persona.get('data_nascita'))
+    if nascita is None:
+        return None
+    return oggi.year - nascita.year - ((oggi.month, oggi.day) < (nascita.month, nascita.day))
+
+def _classe_eta(anni):
+    if anni is None:
+        return None
+    if anni < 35:
+        return 'under35'
+    if anni < 55:
+        return '35_54'
+    return 'over55'
+
+def _lavoro(value):
+    """(famiglia, 'attuale' | 'precedente') da tipo_di_lavoro; None se non compilato.
+    Il prefisso 'PRIMA ' indica il lavoro precedente."""
+    testo = _testo_normalizzato(value)
+    if not testo:
+        return None
+    precedente = testo.startswith('PRIMA ')
+    mestiere = testo[len('PRIMA '):] if precedente else testo
+    famiglia = next((nome for nome, parole in FAMIGLIE_LAVORO if any(p in mestiere for p in parole)), ALTRI_LAVORI)
+    return famiglia, 'precedente' if precedente else 'attuale'
+
+def _cella(n):
+    """Conteggio da inviare: None se 0 < n < SOGLIA_CELLA."""
+    return n if n == 0 or n >= SOGLIA_CELLA else None
+
+def _conteggio_mesi(date):
+    """Conteggi per mese 'YYYY-MM' con celle sotto soglia a None; le date fuori dal 2000-2100 sono scartate (dati non validi)."""
+    mesi = Counter(f'{d.year:04d}-{d.month:02d}' for d in date if 2000 <= d.year <= 2100)
+    return {mese: _cella(n) for mese, n in sorted(mesi.items())}
+
+def _valida_filtri_dashboard(filtri):
+    valid = {}
+    for nome, ammessi in FILTRI_DASHBOARD.items():
+        valore = (filtri or {}).get(nome)
+        if valore in (None, '', 'all'):
+            valid[nome] = None
+            continue
+        if not isinstance(valore, str) or valore not in ammessi:
+            raise ValueError(f'Filtro "{nome}" non supportato: {valore}')
+        valid[nome] = valore
+    return valid
+
+def _persone_dashboard(oggi):
+    """Una voce per persona con i soli campi usati dalla dashboard, già classificati."""
+    catalogo_bisogni = {str(b['_id']): (b.get('nome_bisogno') or 'NON CLASSIFICATO').strip()
+                        for b in DBI.db['bisogni'].find({}, {'nome_bisogno': 1})}
+    catalogo_servizi = {}
+    for s in DBI.db['servizi'].find({}, {'nome_servizio': 1, 'descrizione_servizio': 1}):
+        chiave = s.get('nome_servizio') or str(s['_id'])
+        catalogo_servizi[str(s['_id'])] = (chiave, s.get('descrizione_servizio') or chiave)
+    catalogo_monitor = {}
+    for m in DBI.db['monitor'].find({}, {'nome_monitor': 1, 'descrizione_monitor': 1}):
+        nome = m.get('nome_monitor') or str(m['_id'])
+        catalogo_monitor[str(m['_id'])] = (nome, m.get('descrizione_monitor') or nome)
+    persone = []
+    for p in DBI.db['persone'].find({}, PROIEZIONE_DASHBOARD):
+        servizi = p.get('servizi') or {}
+        bisogni = p.get('bisogni') or {}
+        monitor = p.get('monitor') or {}
+        date_servizi = [d for aggs in servizi.values() for d in _date_aggiornamenti(aggs)]
+        date_monitor = [d for aggs in monitor.values() for d in _date_aggiornamenti(aggs)]
+        lavoro = _lavoro(p.get('tipo_di_lavoro'))
+        bisogni_persona = {catalogo_bisogni[bid] for bid in bisogni if bid in catalogo_bisogni}
+        monitor_persona = {catalogo_monitor[mid][0] for mid in monitor if mid in catalogo_monitor}
+        interazioni = len(date_servizi) + len(date_monitor)
+        persone.append({
+            'condizione': _classe_condizione(p.get('condizione_abitativa')),
+            'condizione_grezza_strada': p.get('condizione_abitativa') == VOCE_STRADA,
+            'ethos': _classe_ethos(p.get('categoria_ethos')),
+            'genere': _classe_genere(p.get('genere')),
+            'eta': _classe_eta(_eta_anni(p, oggi)),
+            'lavoro': lavoro,
+            'bisogni': bisogni_persona,
+            'servizi': {catalogo_servizi[sid][0] for sid in servizi if sid in catalogo_servizi},
+            'monitor': monitor_persona,
+            'monitor_abitativo': MONITOR_ABITATIVO in monitor_persona,
+            'registrazione': _as_naive_datetime(p.get('data_inserimento')),
+            'date_servizi': date_servizi,
+            'date_monitor': date_monitor,
+            'interazioni': interazioni,
+            'esiti': _esiti(lavoro, bisogni_persona, interazioni),
+        })
+    etichette = {'servizi': dict(catalogo_servizi.values()), 'monitor': dict(catalogo_monitor.values())}
+    return persone, etichette
+
+def _righe_conteggio(conteggi, etichette):
+    """[{key, label, n}] nell'ordine di etichette [(key, label)], con celle piccole soppresse."""
+    return [{'key': key, 'label': label, 'n': _cella(conteggi.get(key, 0))} for key, label in etichette]
+
+BISOGNI_SINTESI = ['Economici', 'Documentali', 'Lavorativi', 'Sanitari', 'Psicosociali', 'Residenza']
+ESITI_CONFRONTO = ['Senza lavoro attuale', 'Bisogni economici', 'Bisogni documentali', 'Bisogni lavorativi',
+                   'Bisogni sanitari', 'Bisogni psicosociali', 'Bisogni di residenza',
+                   'Tre o più bisogni', 'Interazioni ripetute']
+CLASSI_PRECARIETA = ('strada', 'accoglienza', 'ospitalita')
+ETICHETTE_CONDIZIONE = {classe: etichetta for classe, etichetta, _ in CONDIZIONE_CLASSI}
+ETICHETTE_CONDIZIONE[CONDIZIONE_ALTRA[0]] = CONDIZIONE_ALTRA[1]
+ETICHETTE_RIFERIMENTO = {'media': 'Media complessiva del centro', 'stabile': 'Casa relativamente stabile'}
+SERVIZI_INCROCIO = [('guardaroba', 'Guardaroba'), ('kit_beni_igiene', 'Kit igiene'), ('sportello', 'Sportello'),
+                    ('accoglienza_notturna', 'Accoglienza notturna'), ('doccia', 'Doccia')]
+
+def _stato_lavoro(p):
+    return p['lavoro'][1] if p['lavoro'] else None
+
+def _esiti(lavoro, bisogni, interazioni):
+    """(applicabile, esito) per ciascuna voce di ESITI_CONFRONTO, nello stesso ordine.
+    Senza lavoro attuale: lavoro precedente tra le situazioni compilate."""
+    sintesi = len(bisogni & set(BISOGNI_SINTESI))
+    return [
+        (lavoro is not None, lavoro is not None and lavoro[1] == 'precedente'),
+        *[(True, nome in bisogni) for nome in BISOGNI_SINTESI],
+        (True, sintesi >= 3),
+        (True, interazioni >= 2),
+    ]
+
+def _quota(membri, esito, eleggibile=None):
+    """Quota {c, n, p} delle persone con esito, sul denominatore delle eleggibili.
+    n è None sotto SOGLIA_CELLA; c e p sono None se 0 < c < SOGLIA_CELLA."""
+    base = [p for p in membri if eleggibile is None or eleggibile(p)]
+    n = len(base)
+    if n < SOGLIA_CELLA:
+        return {'c': None, 'n': None, 'p': None}
+    c = sum(1 for p in base if esito(p))
+    if 0 < c < SOGLIA_CELLA:
+        return {'c': None, 'n': n, 'p': None}
+    return {'c': c, 'n': n, 'p': 100 * c / n}
+
+def _quota_esito(membri, i):
+    return _quota(membri, lambda p: p['esiti'][i][1], lambda p: p['esiti'][i][0])
+
+def _filtra(persone, filtri, chiavi):
+    return [p for p in persone if all(filtri[k] is None or p[k] == filtri[k] for k in chiavi)]
+
+def _confronto(persone, filtri):
+    """Classi abitative confrontate sugli esiti, con i soli filtri di genere ed età.
+    Il riferimento è la media del centro, come nel mockup."""
+    base = _filtra(persone, filtri, ('genere', 'eta'))
+    classi = []
+    for classe, etichetta in ETICHETTE_CONDIZIONE.items():
+        membri = [p for p in base if p['condizione'] == classe]
+        classi.append({'key': classe, 'label': etichetta, 'n': _cella(len(membri)),
+                       'esiti': [_quota_esito(membri, i) for i in range(len(ESITI_CONFRONTO))]})
+    return {'esiti': ESITI_CONFRONTO, 'n': _cella(len(base)),
+            'riferimento': [_quota_esito(base, i) for i in range(len(ESITI_CONFRONTO))],
+            'classi': classi}
+
+def _blocchi_gruppo(osservato, riferimento):
+    """Blocchi della sezione 02: stesse quote calcolate sul gruppo osservato e sul riferimento."""
+    def riga(etichetta, esito, eleggibile=None):
+        return {'label': etichetta,
+                'osservato': _quota(osservato, esito, eleggibile),
+                'riferimento': _quota(riferimento, esito, eleggibile)}
+
+    def con_bisogni(*nomi):
+        return lambda p: all(nome in p['bisogni'] for nome in nomi)
+
+    def numero_bisogni_sintesi(p):
+        return len(p['bisogni'] & set(BISOGNI_SINTESI))
+
+    lavoro_compilato = lambda p: p['lavoro'] is not None
+    return {
+        'lavoro': [riga('Lavoro attuale', lambda p: _stato_lavoro(p) == 'attuale'),
+                   riga('Lavoro precedente', lambda p: _stato_lavoro(p) == 'precedente'),
+                   riga('Non compilato', lambda p: p['lavoro'] is None)],
+        'lavoro_inverso': [riga('Ha un lavoro attuale', lambda p: _stato_lavoro(p) == 'attuale', lavoro_compilato),
+                           riga('Solo lavoro precedente', lambda p: _stato_lavoro(p) == 'precedente', lavoro_compilato)],
+        'bisogni': [riga(nome, con_bisogni(nome)) for nome in BISOGNI_SINTESI],
+        'diritti': [riga('Bisogni documentali', con_bisogni('Documentali')),
+                    riga('Bisogni di residenza', con_bisogni('Residenza')),
+                    riga('Entrambi', con_bisogni('Documentali', 'Residenza'))],
+        'salute': [riga('Bisogni sanitari', con_bisogni('Sanitari')),
+                   riga('Bisogni psicosociali', con_bisogni('Psicosociali')),
+                   riga('Entrambi', con_bisogni('Sanitari', 'Psicosociali'))],
+        'carico': [riga(etichetta, lambda p, j=j: min(3, numero_bisogni_sintesi(p)) == j)
+                   for j, etichetta in enumerate(['Nessuno registrato', 'Un bisogno', 'Due bisogni', 'Tre o più'])],
+        'ripetute': [riga('Nessuna voce datata', lambda p: p['interazioni'] == 0),
+                     riga('Una voce', lambda p: p['interazioni'] == 1),
+                     riga('2–4 voci', lambda p: 2 <= p['interazioni'] <= 4),
+                     riga('5 o più voci', lambda p: p['interazioni'] >= 5)],
+        'servizi': [riga(etichetta, lambda p, k=chiave: k in p['servizi']) for chiave, etichetta in SERVIZI_INCROCIO],
+    }
+
+COMBINAZIONI_DIMENSIONI = {'bisogni': 'Bisogni', 'servizi': 'Servizi', 'monitor': 'Monitoraggi'}
+
+def _valida_combinazioni(combinazioni):
+    combinazioni = combinazioni or {}
+    valida = {}
+    for asse in ('prima', 'seconda'):
+        valore = combinazioni.get(asse) or 'bisogni'
+        if valore not in COMBINAZIONI_DIMENSIONI:
+            raise ValueError(f'Dimensione combinazioni "{asse}" non supportata: {valore}')
+        valida[asse] = valore
+    return valida
+
+def _combinazioni(osservato, riferimento, combinazioni, etichette, massimo=6):
+    """Le coppie di voci più frequenti nel gruppo osservato: una voce della prima dimensione con una della seconda.
+    Con la stessa dimensione sono coppie di voci distinte. Ogni persona conta una sola volta per coppia."""
+    dim_prima, dim_seconda = combinazioni['prima'], combinazioni['seconda']
+    nomi_prima, nomi_seconda = etichette.get(dim_prima, {}), etichette.get(dim_seconda, {})
+    coppie_persone = []
+    for p in osservato:
+        a, b = _voci(p, dim_prima), _voci(p, dim_seconda)
+        coppie_persone.append({tuple(sorted(c)) for c in combinations(a, 2)} if dim_prima == dim_seconda
+                              else {(x, y) for x in a for y in b})
+    conteggio = Counter(c for coppie in coppie_persone for c in coppie)
+
+    def etichetta(c):
+        return f'{nomi_prima.get(c[0], c[0])} + {nomi_seconda.get(c[1], c[1])}'
+
+    def esito(c):
+        return lambda p: c[0] in _voci(p, dim_prima) and c[1] in _voci(p, dim_seconda)
+
+    prime = sorted(conteggio, key=lambda c: (-conteggio[c], etichetta(c)))[:massimo]
+    return [{'label': etichetta(c),
+             'osservato': _quota(osservato, esito(c)),
+             'riferimento': _quota(riferimento, esito(c))} for c in prime]
+
+def _gruppo(persone, filtri, riferimento, combinazioni, etichette):
+    """Gruppo osservato (condizione, genere, età) confrontato con il riferimento scelto."""
+    base = _filtra(persone, filtri, ('genere', 'eta'))
+    if filtri['condizione'] is None:
+        osservato = [p for p in base if p['condizione'] in CLASSI_PRECARIETA]
+        etichetta_osservato = 'Precarietà abitativa nota'
+    else:
+        osservato = [p for p in base if p['condizione'] == filtri['condizione']]
+        etichetta_osservato = ETICHETTE_CONDIZIONE[filtri['condizione']]
+    riferimento_membri = base if riferimento == 'media' else [p for p in base if p['condizione'] == 'casa']
+    return {
+        'osservato': {'etichetta': etichetta_osservato, 'n': _cella(len(osservato))},
+        'riferimento': {'etichetta': ETICHETTE_RIFERIMENTO[riferimento], 'n': _cella(len(riferimento_membri))},
+        **_blocchi_gruppo(osservato, riferimento_membri),
+        'coppie': _combinazioni(osservato, riferimento_membri, combinazioni, etichette),
+    }
+
+DIMENSIONI_MATRICE = {'condizione': 'Condizione abitativa', 'bisogni': 'Bisogni',
+                      'servizi': 'Servizi', 'monitor': 'Monitoraggi'}
+
+def _valida_matrice(matrice):
+    matrice = matrice or {}
+    valida = {}
+    for asse, predefinito in (('righe', 'condizione'), ('colonne', 'bisogni')):
+        valore = matrice.get(asse) or predefinito
+        if valore not in DIMENSIONI_MATRICE:
+            raise ValueError(f'Dimensione "{asse}" non supportata: {valore}')
+        valida[asse] = valore
+    return valida
+
+def _voci(p, dimensione):
+    """Voci di una persona per la dimensione: una sola per la condizione, più d'una per le altre."""
+    return {p['condizione']} if dimensione == 'condizione' else p[dimensione]
+
+def _elementi_matrice(persone, dimensione, etichette):
+    """[(key, label)] della dimensione. Condizione: classi in ordine fisso. Altre: voci presenti in archivio, per frequenza."""
+    if dimensione == 'condizione':
+        return list(ETICHETTE_CONDIZIONE.items())
+    conteggio = Counter(voce for p in persone for voce in p[dimensione])
+    nomi = etichette.get(dimensione, {})
+    elementi = [(voce, nomi.get(voce, voce)) for voce in conteggio]
+    return sorted(elementi, key=lambda e: (-conteggio[e[0]], e[1]))
+
+def _matrice(persone, filtri, etichette, dim_righe, dim_colonne, riferimento):
+    """Incrocio righe x colonne: ogni cella è la quota delle persone della riga che hanno la voce di colonna.
+    Il riferimento è quello scelto nella dashboard, applicato a ciascuna colonna."""
+    base = _filtra(persone, filtri, ('genere', 'eta'))
+    membri_riferimento = base if riferimento == 'media' else [p for p in base if p['condizione'] == 'casa']
+    colonne_voci = _elementi_matrice(persone, dim_colonne, etichette)
+    righe = []
+    for chiave, etichetta in _elementi_matrice(persone, dim_righe, etichette):
+        membri = [p for p in base if chiave in _voci(p, dim_righe)]
+        righe.append({'key': chiave, 'label': etichetta, 'n': _cella(len(membri)),
+                      'celle': [_quota(membri, lambda p, c=colonna: c in _voci(p, dim_colonne))
+                                for colonna, _ in colonne_voci]})
+    return {
+        'dimensioni': {'righe': DIMENSIONI_MATRICE[dim_righe], 'colonne': DIMENSIONI_MATRICE[dim_colonne]},
+        'riferimentoEtichetta': ETICHETTE_RIFERIMENTO[riferimento],
+        'colonne': [{'key': chiave, 'label': etichetta,
+                     'riferimento': _quota(membri_riferimento, lambda p, c=chiave: c in _voci(p, dim_colonne))}
+                    for chiave, etichetta in colonne_voci],
+        'righe': righe,
+    }
+
+@q
+def dashboard_abitare(filtri=None, riferimento='media', matrice=None, combinazioni=None):
+    """
+    Dati della dashboard "Abitare in emergenza".
+    filtri: {'condizione', 'genere', 'eta'} (opzionali, None = tutti). La condizione vale solo per il gruppo osservato.
+    riferimento: 'media' (media del centro) oppure 'stabile' (casa relativamente stabile).
+    matrice: {'righe', 'colonne'} tra 'condizione', 'bisogni', 'servizi', 'monitor' (predefiniti: condizione, bisogni).
+    combinazioni: {'prima', 'seconda'} tra 'bisogni', 'servizi', 'monitor' (predefiniti: bisogni, bisogni).
+    """
+    filtri = _valida_filtri_dashboard(filtri)
+    if riferimento not in ETICHETTE_RIFERIMENTO:
+        raise ValueError(f'Riferimento non supportato: {riferimento}')
+    assi = _valida_matrice(matrice)
+    combinazioni = _valida_combinazioni(combinazioni)
+    persone, etichette = _persone_dashboard(datetime.now())
+
+    servizi_persone = Counter(sid for p in persone for sid in p['servizi'])
+    return {
+        'totale': len(persone),
+        'soglia': SOGLIA_CELLA,
+        'filtri': filtri,
+        'riferimento': riferimento,
+        'kpi': {
+            'persone': len(persone),
+            'strada': _cella(sum(1 for p in persone if p['condizione_grezza_strada'])),
+            'monitor_abitativo': _cella(sum(1 for p in persone if p['monitor_abitativo'])),
+            'bisogno_abitativo': _cella(sum(1 for p in persone if CATEGORIA_BISOGNO_ABITATIVO in p['bisogni'])),
+        },
+        'ethos': _righe_conteggio(Counter(p['ethos'] for p in persone), ETHOS_ETICHETTE),
+        'andamento': {
+            'registrazione': _conteggio_mesi(p['registrazione'] for p in persone if p['registrazione']),
+            'servizi': _conteggio_mesi(d for p in persone for d in p['date_servizi']),
+            'monitor': _conteggio_mesi(d for p in persone for d in p['date_monitor']),
+        },
+        'servizi_archivio': [{'key': chiave, 'label': etichette['servizi'][chiave], 'n': _cella(servizi_persone[chiave])}
+                             for chiave in sorted(etichette['servizi'], key=lambda s: -servizi_persone[s])],
+        'confronto': _confronto(persone, filtri),
+        'gruppo': _gruppo(persone, filtri, riferimento, combinazioni, etichette),
+        'matrice': _matrice(persone, filtri, etichette, assi['righe'], assi['colonne'], riferimento),
+    }
+
+# ---------------------------------------------------------------------------
+# Laboratorio dati (esploratore)
+# Grafici personalizzati su un registro chiuso di campi. Il server restituisce solo
+# aggregati: un gruppo con meno di SOGLIA_CELLA persone distinte è inviato come None
+# (in UI "< 5"). Nome, cognome, telefono e data di nascita grezza non sono nel registro.
+# ---------------------------------------------------------------------------
+
+ESPLORA_UNITA = {'persone': 'Persone', 'servizi': 'Voci di servizio',
+                 'bisogni': 'Voci di bisogno', 'monitor': 'Note di monitoraggio'}
+ESPLORA_TIPI = {'bar', 'stack', 'stack100', 'line', 'combo', 'pie', 'heatmap', 'hist', 'box', 'scatter', 'table', 'kpi'}
+ESPLORA_HEAT = {'count', 'records', 'pct', 'diff', 'ratio'}
+ESPLORA_FASCE = {'eta': 5, 'anno_nascita': 5}
+ESPLORA_METRICHE = {'count', 'unique', 'pct', 'sum', 'mean'}
+ESPLORA_NUMERICI = {'eta', 'nserv', 'nbis'}
+ESPLORA_GRANA = {'month', 'quarter', 'year'}
+ESPLORA_CONFRONTI = {'none', 'average', 'previous'}
+ESPLORA_OPERATORI = {
+    'categorico': {'eq', 'ne', 'contains'},
+    'numerico': {'eq', 'ne', 'gte', 'lte'},
+    'data': {'gte', 'lte'},
+}
+ESPLORA_MAX_GRUPPI = 25
+ESPLORA_MAX_SERIE = 8
+ESPLORA_MAX_VALORI = 200
+ESPLORA_MANCANTE = 'Non compilato'
+ESPLORA_ALTRI = (None, 'Altri')
+ESPLORA_ETICHETTE_GENERE = {'M': 'M', 'F': 'F', 'ALTRO': 'Non binario / altro'}
+ESPLORA_ETICHETTE_CONDIZIONE = {classe: etichetta for classe, etichetta, _ in CONDIZIONE_CLASSI}
+ESPLORA_ETICHETTE_CONDIZIONE[CONDIZIONE_ALTRA[0]] = CONDIZIONE_ALTRA[1]
+ESPLORA_ETICHETTE_ETA = dict(ETA_CLASSI)
+
+# Registro dei campi di persona: chiave -> (etichetta, tipo). Tipo: categorico, numerico, data.
+ESPLORA_CAMPI_PERSONA = {
+    'condizione_abitativa': ('Condizione abitativa', 'categorico'),
+    'condizione_classe': ('Classe condizione abitativa', 'categorico'),
+    'categoria_ethos': ('Categoria ETHOS', 'categorico'),
+    'genere': ('Genere', 'categorico'),
+    'fascia_eta': ('Fascia di età', 'categorico'),
+    'eta': ('Età', 'numerico'),
+    'anno_nascita': ('Anno di nascita', 'numerico'),
+    'luogo_nascita': ('Luogo di nascita', 'categorico'),
+    'citta': ('Città', 'categorico'),
+    'residenza': ('Residenza', 'categorico'),
+    'stato_civile': ('Stato civile', 'categorico'),
+    'figli': ('Figli', 'categorico'),
+    'istruzione': ('Istruzione', 'categorico'),
+    'lavoro': ('Lavoro', 'categorico'),
+    'famiglia_lavoro': ('Famiglia di mestiere', 'categorico'),
+    'tipo_di_lavoro': ('Tipo di lavoro', 'categorico'),
+    'in_carico_presso': ('In carico presso', 'categorico'),
+    'servizi_sociali': ('Servizi sociali', 'categorico'),
+    'sussidio': ('Sussidio', 'categorico'),
+    'documento': ('Documento', 'categorico'),
+    'data_inserimento': ('Data di registrazione', 'data'),
+    'nserv': ('Numero tipi di servizio', 'numerico'),
+    'nbis': ('Numero tipi di bisogno', 'numerico'),
+}
+# Unità diverse da 'persone': (dizionario di persona, campo del registro, etichetta).
+ESPLORA_UNITA_DETTAGLIO = {
+    'servizi': ('servizi', 'servizio', 'Servizio'),
+    'bisogni': ('bisogni', 'bisogno', 'Bisogno'),
+    'monitor': ('monitor', 'monitor', 'Monitoraggio'),
+}
+PROIEZIONE_ESPLORA = {'_id': 1, 'genere': 1, 'condizione_abitativa': 1, 'categoria_ethos': 1, 'luogo_nascita': 1,
+                      'citta': 1, 'residenza': 1, 'stato_civile': 1, 'figli': 1, 'istruzione': 1, 'lavoro': 1,
+                      'tipo_di_lavoro': 1, 'in_carico_presso': 1, 'servizi_sociali': 1, 'sussidio': 1,
+                      'documento': 1, 'eta': 1, 'data_nascita': 1, 'data_inserimento': 1,
+                      'servizi': 1, 'bisogni': 1, 'monitor': 1}
+
+def _campi_unita(unita):
+    """Registro dei campi (chiave -> (etichetta, tipo)) disponibili per l'unità di analisi."""
+    campi = dict(ESPLORA_CAMPI_PERSONA)
+    if unita != 'persone':
+        _, campo, etichetta = ESPLORA_UNITA_DETTAGLIO[unita]
+        campi[campo] = (etichetta, 'categorico')
+        campi['data_aggiornamento'] = ('Data aggiornamento', 'data')
+    return campi
+
+def _catalogo_esplora():
+    """Etichette di servizi, bisogni e monitor per id (solo catalogo, nessun dato personale)."""
+    origini = {
+        'servizi': ('servizi', ['nome_servizio', 'descrizione_servizio']),
+        'bisogni': ('bisogni', ['nome_bisogno', 'descrizione_bisogno']),
+        'monitor': ('monitor', ['nome_monitor', 'descrizione_monitor']),
+    }
+    catalogo = {}
+    for unita, (collezione, campi) in origini.items():
+        catalogo[unita] = {str(d['_id']): next((str(d[c]).strip() for c in campi if d.get(c)), str(d['_id']))
+                           for d in DBI.db[collezione].find({}, {c: 1 for c in campi})}
+    return catalogo
+
+def _testo_o_mancante(value):
+    """Etichetta leggibile di un valore categorico (prima lettera maiuscola); vuoto -> 'Non compilato'."""
+    testo = _testo_normalizzato(value)
+    return testo[:1] + testo[1:].lower() if testo else ESPLORA_MANCANTE
+
+def _etichetta_condizione(value):
+    if not _testo_normalizzato(value):
+        return ESPLORA_MANCANTE
+    return ESPLORA_ETICHETTE_CONDIZIONE[_classe_condizione(value)]
+
+def _data_valida(value):
+    """Data naive tra 2000 e 2100, None se assente o non valida."""
+    dt = _as_naive_datetime(value)
+    return dt if dt and 2000 <= dt.year <= 2100 else None
+
+def _anno_valido(value):
+    """Anno di una data (1900 - anno corrente), None se assente o non valido."""
+    dt = _as_naive_datetime(value)
+    return dt.year if dt and 1900 <= dt.year <= datetime.now().year else None
+
+def _persona_esplora(p, oggi, catalogo):
+    """Campi del registro per una persona: solo valori già normalizzati o classificati."""
+    eta = _eta_anni(p, oggi)
+    if eta is not None and not 0 <= eta <= 120:
+        eta = None
+    lavoro = _lavoro(p.get('tipo_di_lavoro'))
+    servizi = p.get('servizi') or {}
+    bisogni = p.get('bisogni') or {}
+    return {
+        'id': str(p['_id']),
+        'condizione_abitativa': _testo_o_mancante(p.get('condizione_abitativa')),
+        'condizione_classe': _etichetta_condizione(p.get('condizione_abitativa')),
+        'categoria_ethos': _testo_o_mancante(p.get('categoria_ethos')),
+        'genere': ESPLORA_ETICHETTE_GENERE[_classe_genere(p.get('genere'))] if _testo_normalizzato(p.get('genere')) else ESPLORA_MANCANTE,
+        'fascia_eta': ESPLORA_ETICHETTE_ETA.get(_classe_eta(eta), ESPLORA_MANCANTE),
+        'eta': eta,
+        'anno_nascita': _anno_valido(p.get('data_nascita')),
+        'luogo_nascita': _testo_o_mancante(p.get('luogo_nascita')),
+        'citta': _testo_o_mancante(p.get('citta')),
+        'residenza': _testo_o_mancante(p.get('residenza')),
+        'stato_civile': _testo_o_mancante(p.get('stato_civile')),
+        'figli': _testo_o_mancante(p.get('figli')),
+        'istruzione': _testo_o_mancante(p.get('istruzione')),
+        'lavoro': _testo_o_mancante(p.get('lavoro')),
+        'famiglia_lavoro': lavoro[0] if lavoro else ESPLORA_MANCANTE,
+        'tipo_di_lavoro': _testo_o_mancante(p.get('tipo_di_lavoro')),
+        'in_carico_presso': _testo_o_mancante(p.get('in_carico_presso')),
+        'servizi_sociali': _testo_o_mancante(p.get('servizi_sociali')),
+        'sussidio': _testo_o_mancante(p.get('sussidio')),
+        'documento': _testo_o_mancante(p.get('documento')),
+        'data_inserimento': _data_valida(p.get('data_inserimento')),
+        'nserv': sum(1 for sid in servizi if sid in catalogo['servizi']),
+        'nbis': sum(1 for bid in bisogni if bid in catalogo['bisogni']),
+    }
+
+def _righe_esplora(unita):
+    """Un record per persona ('persone') o per aggiornamento di servizio, bisogno o monitor."""
+    oggi = datetime.now()
+    catalogo = _catalogo_esplora()
+    righe = []
+    for p in DBI.db['persone'].find({}, PROIEZIONE_ESPLORA):
+        base = _persona_esplora(p, oggi, catalogo)
+        if unita == 'persone':
+            righe.append(base)
+            continue
+        dizionario, campo, _ = ESPLORA_UNITA_DETTAGLIO[unita]
+        for voce_id, aggiornamenti in (p.get(dizionario) or {}).items():
+            if voce_id not in catalogo[unita]:
+                continue
+            for agg in aggiornamenti or []:
+                data = _data_valida(agg.get('data')) if isinstance(agg, dict) else None
+                righe.append({**base, campo: catalogo[unita][voce_id], 'data_aggiornamento': data})
+    return righe
+
+def _valida_filtri_esplora(filtri, campi):
+    """Filtri ammessi: campo nel registro, operatore compatibile con il tipo, valore coerente. Vuoti ignorati."""
+    valid = []
+    for filtro in filtri or []:
+        if not isinstance(filtro, dict):
+            raise ValueError('Filtro non valido')
+        campo, op = filtro.get('field'), filtro.get('op')
+        if campo not in campi:
+            raise ValueError(f'Campo "{campo}" non disponibile per questa unità di analisi')
+        tipo = campi[campo][1]
+        if op not in ESPLORA_OPERATORI[tipo]:
+            raise ValueError(f'Operatore "{op}" non valido per il campo "{campo}"')
+        valore = str(filtro.get('value') or '').strip()
+        if not valore:
+            continue
+        if tipo == 'numerico':
+            try:
+                float(valore)
+            except ValueError:
+                raise ValueError(f'Valore non numerico per "{campo}": {valore}')
+        if tipo == 'data':
+            try:
+                datetime.strptime(valore, '%Y-%m-%d')
+            except ValueError:
+                raise ValueError(f'Data non valida per "{campo}": {valore}')
+        valid.append({'field': campo, 'op': op, 'value': valore})
+    return valid
+
+def _chiave_testo(value):
+    """Confronto dei testi: spazi normalizzati, senza distinzione di maiuscole."""
+    return ' '.join(str(value).split()).casefold()
+
+def _corrisponde(riga, filtro, campi):
+    """True se il record soddisfa il filtro. Valore mancante: il record non corrisponde."""
+    dato = riga.get(filtro['field'])
+    if dato is None:
+        return False
+    tipo = campi[filtro['field']][1]
+    op, valore = filtro['op'], filtro['value']
+    if tipo == 'categorico':
+        a, b = _chiave_testo(dato), _chiave_testo(valore)
+        return {'eq': a == b, 'ne': a != b, 'contains': b in a}[op]
+    if tipo == 'numerico':
+        a, b = float(dato), float(valore)
+        return {'eq': a == b, 'ne': a != b, 'gte': a >= b, 'lte': a <= b}[op]
+    inizio = datetime.strptime(valore, '%Y-%m-%d')
+    return dato >= inizio if op == 'gte' else dato < inizio + timedelta(days=1)
+
+def _etichetta_periodo(data, grana):
+    if grana == 'year':
+        return str(data.year)
+    if grana == 'quarter':
+        return f'{data.year} Q{(data.month - 1) // 3 + 1}'
+    return f'{data.year}-{data.month:02d}'
+
+def _chiave_esplora(riga, campo, campi, grana):
+    """Chiave di raggruppamento (ordine, etichetta); None se il valore manca. Età in fasce da 5 anni."""
+    valore = riga.get(campo)
+    if valore is None:
+        return None
+    tipo = campi[campo][1]
+    if tipo == 'data':
+        etichetta = _etichetta_periodo(valore, grana)
+        return (etichetta, etichetta)
+    if campo in ESPLORA_FASCE:
+        passo = ESPLORA_FASCE[campo]
+        inizio = int(valore // passo) * passo
+        return (inizio, f'{inizio}–{inizio + passo - 1}')
+    if tipo == 'numerico':
+        return (valore, str(valore))
+    return (None, valore)
+
+def _limita_categorie(coppie, indice, massimo):
+    """Tiene le prime `massimo` categorie con almeno SOGLIA_CELLA persone; le altre diventano 'Altri'.
+    Così le etichette di valori rari (es. una singola città) non compaiono nelle risposte."""
+    persone = {}
+    for coppia in coppie:
+        persone.setdefault(coppia[indice], set()).add(coppia[0]['id'])
+    ordinate = sorted(persone, key=lambda k: (-len(persone[k]), k[1]))
+    tenute = {k for k in ordinate[:massimo] if len(persone[k]) >= SOGLIA_CELLA}
+    risultato = []
+    for coppia in coppie:
+        if coppia[indice] in tenute:
+            risultato.append(coppia)
+        else:
+            lista = list(coppia)
+            lista[indice] = ESPLORA_ALTRI
+            risultato.append(tuple(lista))
+    return risultato
+
+def _ordine_chiavi(coppie, indice, categorico):
+    """Etichette nell'ordine di visualizzazione: categorie per persone (Altri in fondo), altrimenti cronologico/numerico."""
+    persone = {}
+    for coppia in coppie:
+        persone.setdefault(coppia[indice], set()).add(coppia[0]['id'])
+    chiavi = list(persone)
+    if categorico:
+        chiavi.sort(key=lambda k: (k == ESPLORA_ALTRI, -len(persone[k]), k[1]))
+    else:
+        chiavi.sort(key=lambda k: k[0])
+    return [k[1] for k in chiavi]
+
+def _misura(membri, metrica, num, totale):
+    """(valore, persone distinte) di un gruppo. Sotto SOGLIA_CELLA persone: (None, None)."""
+    persone = len({r['id'] for r in membri})
+    if persone < SOGLIA_CELLA:
+        return None, None
+    if metrica == 'count':
+        valore = len(membri)
+    elif metrica == 'unique':
+        valore = persone
+    elif metrica == 'pct':
+        valore = 100 * len(membri) / totale
+    else:
+        valori = [r[num] for r in membri if r.get(num) is not None]
+        if not valori:
+            return None, persone
+        somma = sum(valori)
+        valore = somma if metrica == 'sum' else somma / len(valori)
+    return round(valore, 2), persone
+
+def _celle_heat(coppie, modo):
+    """Celle della mappa di calore: persone distinte, record, % della riga, scarto o rapporto rispetto
+    alla quota complessiva della colonna. Celle sotto SOGLIA_CELLA persone: valore None."""
+    tutte = {c[0]['id'] for c in coppie}
+    per_x, per_riga, gruppi = {}, {}, {}
+    for riga, kx, ks in coppie:
+        per_x.setdefault(kx, set()).add(riga['id'])
+        per_riga.setdefault(ks, set()).add(riga['id'])
+        gruppi.setdefault((kx, ks), []).append(riga)
+    celle = []
+    for (kx, ks), membri in gruppi.items():
+        persone = len({r['id'] for r in membri})
+        valore = None
+        if persone >= SOGLIA_CELLA:
+            quota = 100 * persone / len(per_riga[ks])
+            riferimento = 100 * len(per_x[kx]) / len(tutte)
+            valore = {'count': persone, 'records': len(membri), 'pct': quota, 'diff': quota - riferimento,
+                      'ratio': quota / riferimento}[modo]
+            valore = round(valore, 2)
+        celle.append({'x': kx[1], 's': ks[1], 'v': valore, 'n': persone if valore is not None else None})
+    return celle
+
+def _percentile(ordinati, p):
+    posizione = (len(ordinati) - 1) * p
+    basso = int(posizione)
+    alto = min(basso + 1, len(ordinati) - 1)
+    return ordinati[basso] + (ordinati[alto] - ordinati[basso]) * (posizione - basso)
+
+def _box_esplora(righe, campi, x, num, grana):
+    """Distribuzione di `num` per gruppo di X (una volta per persona): 10°, 25°, 50°, 75°, 90° percentile.
+    I percentili estremi, non minimo e massimo, evitano di esporre il valore di una singola persona."""
+    coppie = []
+    for riga in righe:
+        kx = _chiave_esplora(riga, x, campi, grana)
+        if kx is not None and riga.get(num) is not None:
+            coppie.append((riga, kx, (None, '')))
+    categorico = campi[x][1] == 'categorico'
+    if categorico:
+        coppie = _limita_categorie(coppie, 1, ESPLORA_MAX_GRUPPI)
+    valori = {}
+    for riga, kx, _ in coppie:
+        valori.setdefault(kx, {})[riga['id']] = riga[num]
+    righe_out = []
+    for kx, per_persona in valori.items():
+        if len(per_persona) < SOGLIA_CELLA:
+            righe_out.append({'x': kx[1], 's': '', 'v': None, 'n': None, 'box': None})
+            continue
+        ordinati = sorted(per_persona.values())
+        box = [round(_percentile(ordinati, p), 2) for p in (.1, .25, .5, .75, .9)]
+        righe_out.append({'x': kx[1], 's': '', 'v': box[2], 'n': len(ordinati), 'box': box})
+    return {'righe': righe_out, 'x_ordine': _ordine_chiavi(coppie, 1, categorico), 's_ordine': []}
+
+def _aggrega_esplora(righe, campi, x, split, grana, metrica, num, heat=None):
+    """Gruppi (x, serie) con misura e persone distinte; i gruppi sotto soglia restano con valore None."""
+    coppie = []
+    for riga in righe:
+        kx = _chiave_esplora(riga, x, campi, grana)
+        ks = _chiave_esplora(riga, split, campi, grana) if split else (None, '')
+        if kx is not None and ks is not None:
+            coppie.append((riga, kx, ks))
+    if campi[x][1] == 'categorico':
+        coppie = _limita_categorie(coppie, 1, ESPLORA_MAX_GRUPPI)
+    if split and campi[split][1] == 'categorico':
+        coppie = _limita_categorie(coppie, 2, ESPLORA_MAX_SERIE)
+    if heat:
+        righe_out = _celle_heat(coppie, heat)
+    else:
+        gruppi = {}
+        for riga, kx, ks in coppie:
+            gruppi.setdefault((kx, ks), []).append(riga)
+        totale = len(coppie)
+        righe_out = []
+        for (kx, ks), membri in gruppi.items():
+            v, n = _misura(membri, metrica, num, totale)
+            righe_out.append({'x': kx[1], 's': ks[1], 'v': v, 'n': n})
+    return {
+        'righe': righe_out,
+        'x_ordine': _ordine_chiavi(coppie, 1, campi[x][1] == 'categorico'),
+        's_ordine': _ordine_chiavi(coppie, 2, campi[split][1] == 'categorico') if split else [],
+    }
+
+def _valida_grafico_esplora(config):
+    """Configurazione di un grafico validata: campi nel registro, combinazioni di tipo e confronto coerenti."""
+    unita = config.get('unita') or 'persone'
+    if unita not in ESPLORA_UNITA:
+        raise ValueError(f'Unità di analisi non valida: {unita}')
+    campi = _campi_unita(unita)
+    tipo = config.get('tipo') or 'bar'
+    metrica = config.get('metrica') or 'count'
+    num = config.get('num') or 'eta'
+    grana = config.get('grana') or 'month'
+    confronto = config.get('confronto') or 'none'
+    if tipo not in ESPLORA_TIPI:
+        raise ValueError(f'Tipo di grafico non valido: {tipo}')
+    if metrica not in ESPLORA_METRICHE or num not in ESPLORA_NUMERICI:
+        raise ValueError('Misura o campo numerico non valido')
+    if grana not in ESPLORA_GRANA or confronto not in ESPLORA_CONFRONTI:
+        raise ValueError('Granularità o confronto non valido')
+
+    x = config.get('x') or None
+    split = config.get('split') or None
+    heat = config.get('heat') or 'count'
+    if heat not in ESPLORA_HEAT:
+        raise ValueError('Modalità della mappa di calore non valida')
+    if tipo == 'kpi':
+        x = split = None
+    elif tipo in ('pie', 'hist', 'box', 'combo'):
+        split = None
+    if tipo != 'kpi' and x not in campi:
+        raise ValueError('Campo X non disponibile per questa unità di analisi')
+    if split is not None and (split not in campi or split == x):
+        raise ValueError('Campo di suddivisione non valido')
+    if tipo in ('heatmap', 'stack100') and split is None:
+        raise ValueError('Questo tipo di grafico richiede una suddivisione')
+    if tipo == 'stack100' and metrica not in ('count', 'unique', 'sum'):
+        raise ValueError('Le barre al 100% richiedono una misura additiva')
+    if tipo in ('hist', 'scatter') and campi[x][1] != 'numerico':
+        raise ValueError('Questo tipo di grafico richiede un campo X numerico')
+    if tipo == 'hist' and metrica not in ('count', 'unique'):
+        raise ValueError('L’istogramma usa il conteggio o le persone distinte')
+    if tipo == 'scatter':
+        if split is None or campi[split][1] != 'numerico':
+            raise ValueError('La dispersione richiede un secondo campo numerico')
+        metrica = 'unique'
+    if tipo == 'combo' and campi[x][1] != 'data':
+        raise ValueError('Barre + linea richiede un campo X di tipo data')
+    if confronto == 'previous':
+        if tipo not in ('line', 'combo') or split or metrica == 'pct' or campi[x][1] != 'data':
+            raise ValueError('Confronto con il periodo dell’anno precedente: solo linea o barre + linea su una data, '
+                             'senza suddivisione e con misura non percentuale')
+
+    return {
+        'unita': unita, 'tipo': tipo, 'x': x, 'split': split, 'metrica': metrica, 'num': num,
+        'grana': grana, 'confronto': confronto, 'heat': heat,
+        'filtri_globali': _valida_filtri_esplora(config.get('filtri_globali'), campi),
+        'filtri': _valida_filtri_esplora(config.get('filtri'), campi),
+    }
+
+def _stesso_periodo_anno_prima(periodo):
+    """'2025-03' -> '2024-03'; '2025 Q2' -> '2024 Q2'; '2025' -> '2024'."""
+    return f'{int(periodo[:4]) - 1}{periodo[4:]}'
+
+@q
+def esplora_campi(unita='persone'):
+    """Campi disponibili per l'unità di analisi, con i valori ammessi nei filtri (solo quelli con almeno SOGLIA_CELLA persone)."""
+    if unita not in ESPLORA_UNITA:
+        raise ValueError(f'Unità di analisi non valida: {unita}')
+    campi = _campi_unita(unita)
+    persone_per_valore = {c: {} for c, (_, tipo) in campi.items() if tipo == 'categorico'}
+    for riga in _righe_esplora(unita):
+        for campo, mappa in persone_per_valore.items():
+            mappa.setdefault(riga[campo], set()).add(riga['id'])
+    def valori_ammessi(mappa):
+        ammessi = [v for v in mappa if len(mappa[v]) >= SOGLIA_CELLA]
+        return sorted(ammessi, key=lambda v: (-len(mappa[v]), v))[:ESPLORA_MAX_VALORI]
+    return {
+        'unita': unita,
+        'soglia': SOGLIA_CELLA,
+        'campi': [{'key': c, 'label': etichetta, 'tipo': tipo,
+                   'valori': valori_ammessi(persone_per_valore[c]) if tipo == 'categorico' else None}
+                  for c, (etichetta, tipo) in campi.items()],
+    }
+
+@q
+def esplora_grafico(config=None):
+    """Dati aggregati di un grafico: righe (x, serie, valore, persone), ordini, totale, media e confronto."""
+    cfg = _valida_grafico_esplora(config or {})
+    campi = _campi_unita(cfg['unita'])
+    filtri = cfg['filtri_globali'] + cfg['filtri']
+    righe = [r for r in _righe_esplora(cfg['unita']) if all(_corrisponde(r, f, campi) for f in filtri)]
+    v, n = _misura(righe, cfg['metrica'], cfg['num'], len(righe))
+    risposta = {'tipo': cfg['tipo'], 'soglia': SOGLIA_CELLA, 'soppresso': n is None,
+                'totale': {'v': v, 'n': n}, 'righe': [], 'x_ordine': [], 's_ordine': [],
+                'media': None, 'confronto': None}
+    if n is None or cfg['tipo'] == 'kpi':
+        return risposta
+
+    agg = (_box_esplora(righe, campi, cfg['x'], cfg['num'], cfg['grana']) if cfg['tipo'] == 'box' else
+           _aggrega_esplora(righe, campi, cfg['x'], cfg['split'], cfg['grana'], cfg['metrica'], cfg['num'],
+                            cfg['heat'] if cfg['tipo'] == 'heatmap' else None))
+    risposta.update(agg)
+    valori = [r['v'] for r in agg['righe'] if r['v'] is not None]
+    if cfg['confronto'] == 'average' and valori:
+        risposta['media'] = round(sum(valori) / len(valori), 2)
+    if cfg['confronto'] == 'previous':
+        precedenti = _aggrega_esplora(righe, campi, cfg['x'], None, cfg['grana'], cfg['metrica'], cfg['num'])['righe']
+        per_periodo = {r['x']: r['v'] for r in precedenti}
+        risposta['confronto'] = [{'x': periodo, 'v': per_periodo.get(_stesso_periodo_anno_prima(periodo))}
+                                 for periodo in agg['x_ordine']]
+    return risposta

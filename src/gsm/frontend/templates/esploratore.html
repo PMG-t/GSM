@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="it">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <link href="/static/libs/bootstrap/bootstrap-5.3.0.css" rel="stylesheet">
+    <link href="/static/css/page.css" rel="stylesheet">
+
+    <script src="https://cdn.jsdelivr.net/npm/vega@5"></script>
+    <script src="https://cdn.jsdelivr.net/npm/vega-lite@5"></script>
+    <script src="https://cdn.jsdelivr.net/npm/vega-embed@6"></script>
+
+    <title>Laboratorio dati</title>
+    <style>
+        .kpi-value {
+            font-size: 2.25rem;
+            font-weight: 700;
+            color: #31665a;
+            line-height: 1.1;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .lab-titolo {
+            font-weight: 600;
+            border-color: transparent;
+            background: #f8faf9;
+        }
+
+        .lab-plot {
+            display: grid;
+            grid-template-columns: 190px minmax(0, 1fr);
+            gap: 10px;
+            align-items: center;
+        }
+
+        .lab-asse {
+            background: #f1f5f3;
+            border: 1px dashed #9db0a8;
+            border-radius: 8px;
+            padding: 8px;
+            display: grid;
+            gap: 5px;
+        }
+
+        .lab-asse label {
+            font-size: 0.65rem;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            font-weight: 700;
+            color: #52675f;
+        }
+
+        .lab-plot .corpo {
+            min-width: 0;
+        }
+
+        .lab-plot .corpo > div {
+            width: 100%;
+        }
+
+        .lab-asse-x {
+            grid-column: 2;
+        }
+
+        .lab-tipi .btn {
+            font-size: 0.75rem;
+        }
+
+        @media (max-width: 575px) {
+            .lab-plot {
+                grid-template-columns: 100px minmax(0, 1fr);
+            }
+        }
+
+        /* Anteprima: si vedono solo titoli e grafici */
+        body.anteprima .solo-modifica {
+            display: none !important;
+        }
+
+        body.anteprima .lab-plot {
+            display: block;
+        }
+
+        body.anteprima .lab-titolo {
+            background: transparent;
+            pointer-events: none;
+        }
+
+        @media print {
+            .solo-modifica, .sidebar, #barraStrumenti {
+                display: none !important;
+            }
+
+            .lab-plot {
+                display: block;
+            }
+        }
+    </style>
+</head>
+
+<body>
+
+    {% include 'sidebar.html' %}
+
+    <div class="content">
+
+        <div class="container-fluid">
+            <h1 class="mb-1">Laboratorio dati</h1>
+            <p class="text-muted mb-3">Costruisci la tua analisi direttamente sui grafici: scegli tipo, assi e filtri su ogni scheda. Solo aggregati: le celle con meno di 5 persone non vengono mostrate. Nome, cognome, telefono e data di nascita non sono disponibili.</p>
+
+            <div id="barraStrumenti" class="card mb-3"><div class="card-body">
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                    <div>
+                        <h2 class="h6 mb-0">La mia dashboard</h2>
+                        <small id="riepilogo" class="text-muted"></small>
+                    </div>
+                    <div class="d-flex flex-wrap gap-2">
+                        <button id="btnNuovo" type="button" class="btn btn-primary btn-sm solo-modifica">+ Nuovo grafico</button>
+                        <button id="btnAnteprima" type="button" class="btn btn-outline-secondary btn-sm">Anteprima dashboard</button>
+                        <div class="btn-group btn-group-sm solo-modifica">
+                            <button id="btnEsporta" type="button" class="btn btn-outline-secondary">Esporta JSON</button>
+                            <button id="btnImporta" type="button" class="btn btn-outline-secondary">Importa JSON</button>
+                            <button id="btnEsempi" type="button" class="btn btn-outline-secondary">Ripristina esempi</button>
+                        </div>
+                        <input id="fileImporta" type="file" accept="application/json,.json" class="d-none">
+                    </div>
+                </div>
+                <div class="solo-modifica">
+                    <div class="d-flex flex-wrap align-items-center gap-2">
+                        <span class="fw-semibold small">Filtri globali</span>
+                        <button id="gAggiungi" type="button" class="btn btn-outline-secondary btn-sm">+ Filtro</button>
+                        <button id="gAzzera" type="button" class="btn btn-outline-secondary btn-sm">Azzera</button>
+                    </div>
+                    <p class="small text-muted mb-2 mt-1">Valgono per tutti i grafici e riguardano le persone: un record è incluso solo se la persona soddisfa tutti i filtri globali. La dashboard si salva automaticamente in questo browser.</p>
+                    <div id="gFiltri"></div>
+                </div>
+            </div></div>
+
+            <div id="griglia" class="row g-3"></div>
+            <div class="solo-modifica mt-3">
+                <button id="btnAggiungiInFondo" type="button" class="btn btn-outline-secondary w-100 py-4 border-2" style="border-style: dashed;">+ Aggiungi un grafico</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="/static/libs/bootstrap/bootstrap-5.3.0.js"></script>
+    <script src="/static/js/esploratore.js"></script>
+</body>
+
+</html>
