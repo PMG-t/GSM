@@ -207,6 +207,7 @@ marimo/_lsp/
 __marimo__/
 
 data/
+__legacy__
 migrator_test_data/
 test/*
 *.tsv
