@@ -892,7 +892,7 @@ const PersonaDetail = (() => {
         
         // Rimuovi il vecchio aggiornamento dai dati locali
         personaData.monitor[monitorId] = personaData.monitor[monitorId].filter(
-            agg => new Date(agg.data).toISOString() !== oldDataISO
+            agg => new Date(agg.data).getTime() !== new Date(oldDataISO).getTime()
         );
         
         // Rimuovi anche dal database
@@ -957,7 +957,7 @@ const PersonaDetail = (() => {
                     // Aggiorna i dati locali
                     // Rimuovi il vecchio
                     personaData.monitor[monitorId] = personaData.monitor[monitorId].filter(
-                        agg => new Date(agg.data).toISOString() !== oldDataISO
+                        agg => new Date(agg.data).getTime() !== new Date(oldDataISO).getTime()
                     );
                     
                     // Aggiungi il nuovo
