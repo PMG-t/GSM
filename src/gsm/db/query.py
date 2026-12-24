@@ -1100,7 +1100,7 @@ def global_search(fields_by_group, terms):
 
 REPORT_FILTERS = dict()
 REPORT_ITEMS = []
-TIME_FILTERS = {'periodo'}  # gestiti da _report_context, non come clausola Mongo
+TIME_FILTERS = {'periodo', 'servizi', 'bisogni'}  # gestiti da _report_context/_applica_selezione, non come clausola Mongo
 UPDATE_FIELDS = ('servizi', 'bisogni', 'monitor')
 
 def report_filter(name):
@@ -1213,6 +1213,29 @@ def _date_aggiornamenti(aggs):
     """Date valide degli aggiornamenti di un campo (servizi, bisogni o monitor) di una persona."""
     return [d for d in (_as_naive_datetime(agg.get('data')) for agg in aggs) if d is not None]
 
+def _selezione_catalogo(filters, nome, nomi):
+    """Selezione di servizi o bisogni: (id ammessi, tutti) o None. Formato: {'ids': [...], 'tutti': bool}."""
+    valore = (filters or {}).get(nome)
+    if not valore or not valore.get('ids'):
+        return None
+    ids = [str(i) for i in valore['ids']]
+    sconosciuti = [i for i in ids if i not in nomi]
+    if sconosciuti:
+        raise ValueError(f'Filtro report "{nome}": voce non trovata ({", ".join(sconosciuti)})')
+    return ids, bool(valore.get('tutti'))
+
+def _applica_selezione(ctx):
+    """Tiene le persone con i servizi/bisogni selezionati nel periodo di ctx (almeno uno, o tutti).
+    I due filtri si combinano in AND. Vale anche per i periodi di confronto."""
+    selezioni = [(campo, sel) for campo, sel in (('servizi', ctx.get('sel_servizi')), ('bisogni', ctx.get('sel_bisogni'))) if sel]
+    if not selezioni:
+        return ctx
+    def soddisfa(p, campo, ids, tutti):
+        presenti = [any(_in_periodo(d, ctx) for d in p[campo].get(i, [])) for i in ids]
+        return all(presenti) if tutti else any(presenti)
+    return {**ctx, 'persons': [p for p in ctx['persons']
+                               if all(soddisfa(p, campo, ids, tutti) for campo, (ids, tutti) in selezioni)]}
+
 def _report_context(filters):
     """Carica una sola volta le persone filtrate (per genere) con le date utili a tutte le voci."""
     da, a = _periodo_bounds((filters or {}).get('periodo'))
@@ -1221,6 +1244,8 @@ def _report_context(filters):
                     for s in DBI.db['servizi'].find({}, {'nome_servizio': 1, 'descrizione_servizio': 1})}
     nomi_bisogni = {str(b['_id']): b.get('descrizione_bisogno') or b.get('nome_bisogno') or str(b['_id'])
                     for b in DBI.db['bisogni'].find({}, {'nome_bisogno': 1, 'descrizione_bisogno': 1})}
+    sel_servizi = _selezione_catalogo(filters, 'servizi', nomi_servizi)
+    sel_bisogni = _selezione_catalogo(filters, 'bisogni', nomi_bisogni)
     persons = []
     for p in DBI.db['persone'].find(mongo_filter, {'genere': 1, 'luogo_nascita': 1, 'data_inserimento': 1, 'servizi': 1, 'bisogni': 1, 'monitor': 1}):
         persons.append({
@@ -1234,7 +1259,8 @@ def _report_context(filters):
             'bisogni': {bid: _date_aggiornamenti(aggs) for bid, aggs in (p.get('bisogni') or {}).items()},
         })
     return {'da': da, 'a': a, 'periodo': da is not None or a is not None, 'persons': persons,
-            'nomi_servizi': nomi_servizi, 'nomi_bisogni': nomi_bisogni}
+            'nomi_servizi': nomi_servizi, 'nomi_bisogni': nomi_bisogni,
+            'sel_servizi': sel_servizi, 'sel_bisogni': sel_bisogni}
 
 def _norm_label(value):
     """Testo per raggruppare: senza spazi ai bordi, maiuscolo; vuoto -> NON SPECIFICATO."""
@@ -1335,12 +1361,13 @@ def report_summary(filters=dict()):
     """
     ctx = _report_context(filters)
     periodi = _periodi_confronto((filters or {}).get('periodo'))
+    ctx_corrente = _applica_selezione(ctx)
     items = []
     for item in REPORT_ITEMS:
-        res = item['func'](ctx)
+        res = item['func'](ctx_corrente)
         confronti = None
         if periodi:
-            confronti = {nome: item['func']({**ctx, 'da': da, 'a': a, 'periodo': True})
+            confronti = {nome: item['func'](_applica_selezione({**ctx, 'da': da, 'a': a, 'periodo': True}))
                          for nome, (da, a) in periodi.items()}
         items.append({'key': item['key'], 'label': item['label'], 'split_by': item['split_by'], 'section': item['section'], **res, 'confronti': confronti})
     return {'items': items, 'filters': filters}

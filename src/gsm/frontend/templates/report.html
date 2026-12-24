@@ -7,6 +7,7 @@
 
     <link href="/static/libs/bootstrap/bootstrap-5.3.0.css" rel="stylesheet">
     <link href="/static/css/page.css" rel="stylesheet">
+    <link href="/static/libs/tom-select/tom-select-2.4.1-bootstrap-5.css" rel="stylesheet">
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -18,22 +19,34 @@
 
     <title>Report</title>
     <style>
+        .filter-section + .filter-section {
+            margin-top: .75rem;
+        }
+        .section-toggle {
+            display: flex;
+            align-items: center;
+            gap: .4rem;
+            width: 100%;
+            padding: .25rem 0;
+            border: 0;
+            border-bottom: 1px solid #dee2e6;
+            background: none;
+            font-size: .8rem;
+            font-weight: 600;
+            letter-spacing: .06em;
+            text-transform: uppercase;
+            color: #495057;
+            text-align: left;
+        }
+        .section-toggle::before {
+            content: "▾";
+            transition: transform .15s;
+        }
+        .section-toggle.collapsed::before {
+            transform: rotate(-90deg);
+        }
         .summary-section + .summary-section {
             margin-top: 1rem;
-        }
-        .summary-header {
-            font-size: .75rem;
-            letter-spacing: .08em;
-            color: #6c757d;
-            border-bottom: 1px solid #dee2e6;
-            margin-bottom: .4rem;
-            padding-bottom: .15rem;
-        }
-        .summary-grid {
-            display: inline-grid;
-            grid-template-columns: auto auto;
-            column-gap: 1.5rem;
-            row-gap: .35rem;
         }
         .summary-grid-5 {
             display: grid;
@@ -88,8 +101,8 @@
                         📥 Esporta
                     </button>
                     <ul class="dropdown-menu" aria-labelledby="exportDropdown">
-                        <li><a class="dropdown-item" href="#" id="exportCsvBtn">📄 CSV</a></li>
-                        <li><a class="dropdown-item" href="#" id="exportJsonlBtn">📋 JSON Lines</a></li>
+                        <li><a class="dropdown-item" href="#" id="exportResocontoCsvBtn">📄 CSV</a></li>
+                        <li><a class="dropdown-item" href="#" id="exportResocontoJsonlBtn">📋 JSON Lines</a></li>
                     </ul>
                 </div>
             </div>
@@ -104,34 +117,71 @@
                         </div>
                         <div id="collapseFiltri" class="collapse show">
                             <div class="card-body">
-                                <div class="row g-3 align-items-end">
-                                    <div class="col-auto">
-                                        <label for="filterFromDate" class="form-label mb-1">Da</label>
-                                        <input type="date" class="form-control" id="filterFromDate">
-                                    </div>
-                                    <div class="col-auto">
-                                        <label for="filterToDate" class="form-label mb-1">A</label>
-                                        <input type="date" class="form-control" id="filterToDate">
-                                    </div>
-                                    <div class="col-auto">
-                                        <label class="form-label mb-1 d-block">Genere</label>
-                                        <div class="form-check form-check-inline">
-                                            <input class="form-check-input" type="checkbox" name="filterGenere" value="M" id="filterGenereM">
-                                            <label class="form-check-label" for="filterGenereM">M</label>
+                                <div class="filter-section">
+                                    <button class="section-toggle" type="button" data-bs-toggle="collapse" data-bs-target="#filtroPeriodo" aria-expanded="true" aria-controls="filtroPeriodo">Periodo</button>
+                                    <div id="filtroPeriodo" class="collapse show">
+                                        <div class="d-flex flex-wrap align-items-center gap-3 pt-2">
+                                            <div class="d-flex align-items-center gap-2">
+                                                <label for="filterFromDate" class="form-label mb-0">Da</label>
+                                                <input type="date" class="form-control" id="filterFromDate" style="width: auto;">
+                                            </div>
+                                            <div class="d-flex align-items-center gap-2">
+                                                <label for="filterToDate" class="form-label mb-0">A</label>
+                                                <input type="date" class="form-control" id="filterToDate" style="width: auto;">
+                                            </div>
                                         </div>
-                                        <div class="form-check form-check-inline">
-                                            <input class="form-check-input" type="checkbox" name="filterGenere" value="F" id="filterGenereF">
-                                            <label class="form-check-label" for="filterGenereF">F</label>
-                                        </div>
-                                        <div class="form-check form-check-inline">
-                                            <input class="form-check-input" type="checkbox" name="filterGenere" value="ALTRO" id="filterGenereAltro">
-                                            <label class="form-check-label" for="filterGenereAltro">Non binario (tutto il resto)</label>
-                                        </div>
-                                    </div>
-                                    <div class="col-auto">
-                                        <button type="button" class="btn btn-outline-secondary" id="filterReset">Azzera</button>
                                     </div>
                                 </div>
+
+                                <div class="filter-section">
+                                    <button class="section-toggle" type="button" data-bs-toggle="collapse" data-bs-target="#filtroGenere" aria-expanded="true" aria-controls="filtroGenere">Genere</button>
+                                    <div id="filtroGenere" class="collapse show">
+                                        <div class="pt-2">
+                                            <div class="form-check form-check-inline">
+                                                <input class="form-check-input" type="checkbox" name="filterGenere" value="M" id="filterGenereM">
+                                                <label class="form-check-label" for="filterGenereM">M</label>
+                                            </div>
+                                            <div class="form-check form-check-inline">
+                                                <input class="form-check-input" type="checkbox" name="filterGenere" value="F" id="filterGenereF">
+                                                <label class="form-check-label" for="filterGenereF">F</label>
+                                            </div>
+                                            <div class="form-check form-check-inline">
+                                                <input class="form-check-input" type="checkbox" name="filterGenere" value="ALTRO" id="filterGenereAltro">
+                                                <label class="form-check-label" for="filterGenereAltro">Non binario (tutto il resto)</label>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div class="filter-section">
+                                    <button class="section-toggle" type="button" data-bs-toggle="collapse" data-bs-target="#filtroCatalogo" aria-expanded="true" aria-controls="filtroCatalogo">Servizi / bisogni</button>
+                                    <div id="filtroCatalogo" class="collapse show">
+                                        <div class="row g-3 pt-2">
+                                            <div class="col-12 col-lg-6">
+                                                <div class="d-flex flex-wrap align-items-center gap-3 mb-1">
+                                                    <label for="filterServizi" class="form-label mb-0">Servizi</label>
+                                                    <div class="form-check form-switch mb-0">
+                                                        <input class="form-check-input" type="checkbox" role="switch" id="filterServiziTutti">
+                                                        <label class="form-check-label small" for="filterServiziTutti">Devono esserci tutti</label>
+                                                    </div>
+                                                </div>
+                                                <select id="filterServizi" multiple placeholder="Tutti i servizi"></select>
+                                            </div>
+                                            <div class="col-12 col-lg-6">
+                                                <div class="d-flex flex-wrap align-items-center gap-3 mb-1">
+                                                    <label for="filterBisogni" class="form-label mb-0">Bisogni</label>
+                                                    <div class="form-check form-switch mb-0">
+                                                        <input class="form-check-input" type="checkbox" role="switch" id="filterBisogniTutti">
+                                                        <label class="form-check-label small" for="filterBisogniTutti">Devono esserci tutti</label>
+                                                    </div>
+                                                </div>
+                                                <select id="filterBisogni" multiple placeholder="Tutti i bisogni"></select>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <button type="button" class="btn btn-outline-secondary btn-sm mt-3" id="filterReset">Azzera filtri</button>
                             </div>
                         </div>
                     </div>
@@ -259,6 +309,7 @@
     </div>
 
     <script src="/static/libs/bootstrap/bootstrap-5.3.0.js"></script>
+    <script src="/static/libs/tom-select/tom-select-2.4.1-bootstrap-5.js"></script>
     <script src="/static/js/report.js"></script>
 </body>
 

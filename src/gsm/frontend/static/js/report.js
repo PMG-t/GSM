@@ -37,7 +37,43 @@
         if (da || a) filters.periodo = { da, a };
         const genere = [...document.querySelectorAll('input[name="filterGenere"]:checked')].map(c => c.value);
         if (genere.length) filters.genere = genere;
+        selezioniCatalogo.forEach(({ nome, select, tutti }) => {
+            const ids = select.getValue();
+            if (ids.length) filters[nome] = { ids, tutti: document.getElementById(tutti).checked };
+        });
         return filters;
+    }
+
+    // Selettori multipli di servizi e bisogni (voci del catalogo), valorizzati da setupFilters
+    const selezioniCatalogo = [
+        { nome: 'servizi', campo: 'descrizione_servizio', alt: 'nome_servizio', id: 'filterServizi', tutti: 'filterServiziTutti' },
+        { nome: 'bisogni', campo: 'descrizione_bisogno', alt: 'nome_bisogno', id: 'filterBisogni', tutti: 'filterBisogniTutti' }
+    ];
+
+    function setupSelezioniCatalogo() {
+        selezioniCatalogo.forEach(voce => {
+            voce.select = new TomSelect(`#${voce.id}`, {
+                plugins: ['remove_button'],
+                maxOptions: null,
+                onChange: onFiltersChanged
+            });
+            document.getElementById(voce.tutti).addEventListener('change', () => {
+                if (voce.select.getValue().length) onFiltersChanged();
+            });
+            fetch('/q', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ query: voce.nome })
+            })
+                .then(response => response.json())
+                .then(data => {
+                    const opzioni = (data.data || [])
+                        .map(r => ({ value: r._id, text: r[voce.campo] || r[voce.alt] || r._id }))
+                        .sort((a, b) => a.text.localeCompare(b.text, 'it'));
+                    voce.select.addOptions(opzioni);
+                })
+                .catch(error => console.error(`Errore nel caricamento ${voce.nome}:`, error));
+        });
     }
 
     // Legge i controlli del pannello e ricalcola il resoconto
@@ -49,6 +85,7 @@
         const now = new Date();
         const firstOfMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
         document.getElementById('filterFromDate').value = firstOfMonth;
+        setupSelezioniCatalogo();
         summaryFilters = readFilters();
         ['filterFromDate', 'filterToDate'].forEach(id =>
             document.getElementById(id).addEventListener('change', onFiltersChanged));
@@ -59,6 +96,10 @@
             document.getElementById('filterFromDate').value = '';
             document.getElementById('filterToDate').value = '';
             document.querySelectorAll('input[name="filterGenere"]').forEach(c => { c.checked = false; });
+            selezioniCatalogo.forEach(voce => {
+                voce.select.clear(true);
+                document.getElementById(voce.tutti).checked = false;
+            });
             onFiltersChanged();
         });
     }
@@ -76,6 +117,8 @@
 
     // Ultimo resoconto ricevuto: le checkbox di confronto ridisegnano senza richiamare il server
     let lastSummaryItems = [];
+    // Sezioni chiuse (in partenza le meno usate): restano tali quando il resoconto viene ridisegnato
+    const sezioniChiuse = new Set(['luogo nascita', 'Bisogni']);
 
     const CONFRONTI = [
         { id: 'confrontoMeseScorso', nome: 'mese_scorso', classe: 'confronto-mese' },
@@ -130,22 +173,17 @@
             }
             return v;
         };
-        const makeRow = (grid, value, label, cellWrap, item, key) => {
+        const makeRow = (grid, value, label, item, key) => {
             const l = document.createElement('span');
             l.className = 'fw-bold';
             l.textContent = String(label).toUpperCase();
-            const v = valueCell(value, item, key);
-            if (cellWrap) {
-                const cell = document.createElement('div');
-                cell.className = 'summary-cell';
-                cell.append(l, v);
-                grid.appendChild(cell);
-            } else {
-                grid.append(l, v);
-            }
+            const cell = document.createElement('div');
+            cell.className = 'summary-cell';
+            cell.append(l, valueCell(value, item, key));
+            grid.appendChild(cell);
         };
-        // Raggruppa per titolo di sezione (section, altrimenti il filtro che splitta la voce; vuoto = senza header)
-        const titoloSezione = item => item.section || (item.split_by ? item.split_by.replace(/_/g, ' ') : '');
+        // Raggruppa per titolo di sezione (section, altrimenti il filtro che splitta la voce, altrimenti 'Complessivo')
+        const titoloSezione = item => item.section || (item.split_by ? item.split_by.replace(/_/g, ' ') : 'Complessivo');
         const sections = new Map();
         lastSummaryItems.forEach(item => {
             const k = titoloSezione(item);
@@ -155,17 +193,15 @@
         sections.forEach((sectionItems, titolo) => {
             const section = document.createElement('div');
             section.className = 'summary-section';
-            if (titolo) {
-                const h = document.createElement('div');
-                h.className = 'summary-header';
-                h.textContent = titolo.toUpperCase();
-                section.appendChild(h);
-            }
+            const toggle = document.createElement('button');
+            toggle.type = 'button';
+            toggle.className = 'section-toggle mb-2';
+            toggle.textContent = titolo.toUpperCase();
+            section.appendChild(toggle);
             const grid = document.createElement('div');
-            // Le tabelle vanno su 6 colonne, le voci con dettaglio (breakdown) su 5; le singole una sotto l'altra
-            const wide = sectionItems.some(item => item.breakdown);
+            // Le tabelle vanno su 6 colonne, le altre voci affiancate su 5
             const table = sectionItems.some(item => item.table);
-            grid.className = table ? 'summary-grid-6' : wide ? 'summary-grid-5' : 'summary-grid';
+            grid.className = table ? 'summary-grid-6' : 'summary-grid-5';
             sectionItems.forEach(item => {
                 if (item.table) {
                     // Una scheda per voce della tabella: nome in grassetto, poi una riga per colonna con il valore
@@ -189,11 +225,21 @@
                 } else if (item.breakdown) {
                     chiaviDettaglio(item).forEach(key => {
                         const b = item.breakdown.find(x => x.key === key);
-                        makeRow(grid, b ? b.value : 0, key, true, item, key);
+                        makeRow(grid, b ? b.value : 0, key, item, key);
                     });
                 } else {
-                    makeRow(grid, item.value, item.label, false, item);
+                    makeRow(grid, item.value, item.label, item);
                 }
+            });
+            const mostra = aperta => {
+                grid.classList.toggle('d-none', !aperta);
+                toggle.classList.toggle('collapsed', !aperta);
+                toggle.setAttribute('aria-expanded', aperta);
+            };
+            mostra(!sezioniChiuse.has(titolo));
+            toggle.addEventListener('click', () => {
+                if (!sezioniChiuse.delete(titolo)) sezioniChiuse.add(titolo);
+                mostra(!sezioniChiuse.has(titolo));
             });
             section.appendChild(grid);
             container.appendChild(section);
@@ -481,86 +527,77 @@
             .catch(error => console.error('Errore creazione chart condizione abitativa:', error));
     }
 
-    function downloadCsv() {
-        const today = new Date().toISOString().split('T')[0];
-        
-        if (!records_persone || records_persone.length === 0) {
-            alert('Nessun dato da esportare');
-            return;
-        }
-        
-        // Export persone come CSV
-        const headers = fields_persone;
-        const csvRows = [];
-        csvRows.push(headers.join(','));
-        
-        records_persone.forEach(persona => {
-            const row = headers.map(header => {
-                let value = persona[header] || '';
-                
-                // Gestisci servizi e bisogni
-                if ((header === 'servizi' || header === 'bisogni') && typeof value === 'object') {
-                    const ids = Object.keys(value);
-                    const map = header === 'servizi' ? serviziMap : bisogniMap;
-                    value = ids.map(id => map[id] || id).join('; ');
-                }
-                
-                const escaped = String(value).replace(/"/g, '""');
-                return `"${escaped}"`;
+    // Resoconto in formato lungo: una riga per ogni numero, con i confronti come colonne numeriche
+    function righeResoconto() {
+        const righe = [];
+        const aggiungi = (sezione, voce, metrica, item, key, metric, valore) => {
+            const mese = valoreConfronto(item, 'mese_scorso', key, metric);
+            const anno = valoreConfronto(item, 'anno_precedente', key, metric);
+            righe.push({
+                sezione, voce, metrica, valore,
+                mese_scorso: mese,
+                diff_mese: mese == null ? null : valore - mese,
+                anno_precedente: anno,
+                diff_anno: anno == null ? null : valore - anno
             });
-            csvRows.push(row.join(','));
+        };
+        lastSummaryItems.forEach(item => {
+            const titolo = item.section || (item.split_by ? item.split_by.replace(/_/g, ' ') : 'Totali');
+            const sezione = titolo.charAt(0).toUpperCase() + titolo.slice(1);
+            if (item.table) {
+                item.table.rows.forEach(row => item.table.columns.forEach(col =>
+                    aggiungi(sezione, row.label, col.label, item, row.key, col.key, row.values[col.key])));
+            } else if (item.breakdown) {
+                const chiavi = item.breakdown.map(b => b.key);
+                CONFRONTI.forEach(c => {
+                    const conf = item.confronti && item.confronti[c.nome];
+                    ((conf && conf.breakdown) || []).forEach(b => { if (!chiavi.includes(b.key)) chiavi.push(b.key); });
+                });
+                chiavi.forEach(key => {
+                    const b = item.breakdown.find(x => x.key === key);
+                    aggiungi(sezione, key, '', item, key, undefined, b ? b.value : 0);
+                });
+            } else {
+                aggiungi(sezione, item.label, '', item, undefined, undefined, item.value);
+            }
         });
-        
-        const csvContent = csvRows.join('\n');
-        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-        const url = window.URL.createObjectURL(blob);
+        return righe;
+    }
+
+    function scaricaFile(contenuto, tipo, nome) {
+        const url = window.URL.createObjectURL(new Blob([contenuto], { type: tipo }));
         const a = document.createElement('a');
         a.href = url;
-        a.download = `report_persone_${today}.csv`;
+        a.download = nome;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
         window.URL.revokeObjectURL(url);
     }
 
-    function downloadJsonLines() {
-        const today = new Date().toISOString().split('T')[0];
-        
-        if (!records_persone || records_persone.length === 0) {
+    function downloadResoconto(formato) {
+        const righe = righeResoconto();
+        if (!righe.length) {
             alert('Nessun dato da esportare');
             return;
         }
-        
-        const jsonLines = records_persone.map(record => JSON.stringify(record)).join('\n');
-        
-        const blob = new Blob([jsonLines], { type: 'application/jsonl' });
-        const url = window.URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `report_persone_${today}.jsonl`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        window.URL.revokeObjectURL(url);
+        const today = new Date().toISOString().split('T')[0];
+        if (formato === 'jsonl') {
+            scaricaFile(righe.map(r => JSON.stringify(r)).join('\n'), 'application/jsonl', `report_resoconto_${today}.jsonl`);
+            return;
+        }
+        // Separatore ';' e BOM UTF-8: Excel italiano apre così colonne e accenti correttamente
+        const colonne = Object.keys(righe[0]);
+        const cella = v => v == null ? '' : typeof v === 'number' ? String(v) : `"${String(v).replace(/"/g, '""')}"`;
+        const csv = [colonne.join(';'), ...righe.map(r => colonne.map(c => cella(r[c])).join(';'))].join('\r\n');
+        scaricaFile('\ufeff' + csv, 'text/csv;charset=utf-8;', `report_resoconto_${today}.csv`);
     }
 
     function setupExportButtons() {
-        const exportCsvBtn = document.getElementById('exportCsvBtn');
-        const exportJsonlBtn = document.getElementById('exportJsonlBtn');
-        
-        if (exportCsvBtn) {
-            exportCsvBtn.addEventListener('click', (e) => {
-                e.preventDefault();
-                downloadCsv();
-            });
-        }
-        
-        if (exportJsonlBtn) {
-            exportJsonlBtn.addEventListener('click', (e) => {
-                e.preventDefault();
-                downloadJsonLines();
-            });
-        }
+        [['exportResocontoCsvBtn', 'csv'], ['exportResocontoJsonlBtn', 'jsonl']].forEach(([id, formato]) => {
+            const btn = document.getElementById(id);
+            if (btn) btn.addEventListener('click', e => { e.preventDefault(); downloadResoconto(formato); });
+        });
     }
 
     return { init, setSummaryFilters };
